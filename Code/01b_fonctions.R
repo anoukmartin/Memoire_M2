@@ -808,166 +808,175 @@ pad_2digits <- function(data, vars) {
 
 # Tableau statistiques descriptives des clusters 
 
-# joli_tableau(data= parents,
-#              by = "typo",
-#              vars_quali = c("SEXE", "AG6"),
-#              vars_quanti = c("n_REVENUS", "n_PATRIMOINE"),
-#              weigths = parents$PONDIND,
-#              tableau_titre = "blabla",
-#              source = "", champ = "", lecture = "")
-
-joli_tableau <- function(data, 
-                         by, 
-                         vars_quali,
-                         vars_quanti, 
-                         vars_binom,
-                         weigths, 
-                         tableau_titre, 
-                         source, champ, lecture){
-
-  # Tableau : description socio-démo des clusters  ----
-  
-  # Calculs ----
-  # vars_keep <- names(vars_sup)
-  # vars_keep <- vars_keep[!(c(vars_keep %in% c("Nationalité", "Nature du contrat")))]
-  
-  ### Mise à l"échelle des poids ----
-  weigths <- weigths/mean(weigths)
-  
-  ## Variables quali ----
-  ### Tableau croisés des effectifs (pondérés) ----
-  tabs <- sapply(1:(length(vars_quali)),
-                 FUN = function(x){
-                   temp <- data[, vars_quali[x]] %>% unlist()
-                   cross <- data[, by] %>% unlist()
-                   tab <- wtd.table(x = temp, 
-                                    y = cross, 
-                                    weights = weigths, 
-                                    normwt = T, 
-                                    useNA = "no") %>%
-                     as.table()
-                   return(tab)
-                 }
-  )
-  names(tabs) <- vars_quali
-  
-  ### Tableau croisé avec les proprotion en colones ----
-  proptabs <- sapply(tabs, cprop)
-  
-  ### Test du chi2 ---
-  chi <- sapply(tabs, chisq.test)
-  
-  ### Résidus du test ----
-  residus <- sapply(tabs, chisq.residuals)
-  
-  ## Assemblage ----
-  
-  #install.packages("kableExtra")
-  
-  cleantabs <- lapply(
-    1:length(proptabs), 
-    FUN = function(x){
-      tab <- proptabs[[x]] %>% 
-        as.data.frame() %>%
-        filter(Var1 != "Total") %>%
-        mutate(nameVar1 = names(proptabs)[x])
-    })
-  
-  cleanresidus <- lapply(
-    1:length(residus), 
-    FUN = function(x){
-      tab <- residus[[x]] %>% 
-        as.data.frame() %>%
-        mutate(nameVar1 = names(proptabs)[x])
-    })
-  
-  
-  
-  tableau <- bind_rows(cleantabs) %>%
-    pivot_wider(names_from = Var2,
-                values_from = Freq)
-  
-  cleanresidus <- bind_rows(cleanresidus) %>%
-    pivot_wider(names_from = Var2,
-                values_from = Freq)
-
-  
-  tableau <- tableau %>%
-    mutate(nameVar1 = nameVar1 %>% as.factor() %>% fct_inorder()) 
-  
-  pvalue <- as.data.frame(chi) %>%
-    rownames_to_column() %>%
-    filter(rowname == "p.value") %>%
-    select(-rowname) %>%
-    t() %>% 
-    as.data.frame() %>%
-    rownames_to_column()
-  names(pvalue) <- c("nameVar1", "p.valeur")
-  pvalue$pvalue <- pvalue$p.valeur %>% 
-    as.numeric()
-  pvalue$pvalue <- case_when(
-    pvalue$pvalue < 0.001 ~ "<0.001", 
-    pvalue$pvalue >= 0.001 ~ paste0("=", round(pvalue$pvalue, digits = 2)))
-  
-  
-  ## Mise en forme ----
-  groups <- data.frame(
-    nameVar1 = unique(tableau$nameVar1))
-  groups <- left_join(groups, 
-                      count(tableau, nameVar1))
-  group <- groups$n
-  names(group) <- groups$nameVar1
-  names(group) <- paste0(names(group), " (p ", pvalue$pvalue, ")")
-  
-  pvalue <- pvalue %>% left_join(group %>% 
-                                   as.data.frame() %>% 
-                                   rownames_to_column(var = "nameVar1"))
-  
-  pvaleur <- pvalue$.
-  names(pvaleur) <- pvalue$pvalue
-  
-  
-  palette <- c("#fc8d59", "#91bfdb", "#000000")
-  
-  
-  names(tableau)[1] <- " "
-  
-  tableau <- tableau %>%
-    select(-nameVar1)
-  cleanresidus <- cleanresidus %>%
-    select(-nameVar1)
-  
-  tableau_beau <- tableau %>%
-    kbl(digits = 1, booktabs = T, longtable = TRUE,
-        #format = "latex",
-        col.names = linebreak(names(tableau), align = "c"),
-        caption = tableau_titre) %>%
-    kable_styling(
-      font_size = 9,
-      latex_options = c("hold_position", "scale_down", "repeat_header")) %>%
-    pack_rows(index=group) 
-  n <- length(unique(data[, by] %>% unlist()))
-  for(k in 1+(1:n)){
-    tableau_beau <- tableau_beau %>%
-      column_spec(k, 
-                  color = case_when(
-                    cleanresidus[[k]] >= 2 ~ palette[1],
-                    cleanresidus[[k]] <= -2 ~ palette[2], 
-                    TRUE ~ palette[3]), 
-                  bold = case_when(
-                    cleanresidus[[k]] >= 2 ~ T,
-                    cleanresidus[[k]] <= -2 ~ T, 
-                    TRUE ~ F))
-  }
-  # tableau_beau <- tableau_beau %>%
-  #  # add_header_above(c(" " = 1, by = n, " " = 1), bold = TRUE) %>%
-  #   kableExtra::footnote(general = c("Test du khi2 : p = pvalue, \\\\textcolor[HTML]{91bfdb}{bleu} = résidu < 2, \\\\textcolor[HTML]{fc8d59}{rouge} = résidu > 2", 
-  #                        paste0("Source : ", source),
-  #                        paste0("Champ : ", champ), 
-  #                        paste0("Lecture : ", lecture)),
-  #            escape = F)
-  return(tableau_beau)
-}
+# # joli_tableau(data= parents,
+# #              by = "typo",
+# #              vars_quali = c("SEXE", "AG6"),
+# #              vars_quanti = c("n_REVENUS", "n_PATRIMOINE"),
+# #              weigths = parents$PONDIND,
+# #              tableau_titre = "blabla",
+# #              source = "", champ = "", lecture = "")
+# 
+# joli_tableau <- function(data, 
+#                          by, 
+#                          vars_quali,
+#                          vars_quanti, 
+#                          vars_binom,
+#                          weigths, 
+#                          tableau_titre, 
+#                          source, champ, lecture){
+# 
+#   # Tableau : description socio-démo des clusters  ----
+#   
+#   # Calculs ----
+#   # vars_keep <- names(vars_sup)
+#   # vars_keep <- vars_keep[!(c(vars_keep %in% c("Nationalité", "Nature du contrat")))]
+#   
+#   ### Mise à l"échelle des poids ----
+#   weigths <- weigths/mean(weigths)
+#   
+#   ## Variables quali ----
+#   ### Tableau croisés des effectifs (pondérés) ----
+#   tabs <- sapply(1:(length(vars_quali)),
+#                  FUN = function(x){
+#                    temp <- data[, vars_quali[x]] %>% unlist()
+#                    cross <- data[, by] %>% unlist()
+#                    tab <- wtd.table(x = temp, 
+#                                     y = cross, 
+#                                     weights = weigths, 
+#                                     normwt = T, 
+#                                     useNA = "no") %>%
+#                      as.table()
+#                    return(tab)
+#                  }
+#   )
+#   names(tabs) <- vars_quali
+#   
+#   ### Tableau croisé avec les proprotion en colones ----
+#   proptabs <- sapply(tabs, cprop)
+#   
+#   ### Test du chi2 ---
+#   chi <- sapply(tabs, chisq.test)
+#   
+#   ### Résidus du test ----
+#   residus <- sapply(tabs, chisq.residuals)
+#   
+#   ## Assemblage ----
+#   
+#   #install.packages("kableExtra")
+#   
+#   cleantabs <- lapply(
+#     1:length(proptabs), 
+#     FUN = function(x){
+#       tab <- proptabs[[x]] %>% 
+#         as.data.frame() %>%
+#         filter(Var1 != "Total") %>%
+#         mutate(nameVar1 = names(proptabs)[x])
+#     })
+#   
+#   cleanresidus <- lapply(
+#     1:length(residus), 
+#     FUN = function(x){
+#       tab <- residus[[x]] %>% 
+#         as.data.frame() %>%
+#         mutate(nameVar1 = names(proptabs)[x])
+#     })
+#   
+#   
+#   
+#   tableau <- bind_rows(cleantabs) %>%
+#     pivot_wider(names_from = Var2,
+#                 values_from = Freq)
+#   
+#   cleanresidus <- bind_rows(cleanresidus) %>%
+#     pivot_wider(names_from = Var2,
+#                 values_from = Freq)
+# 
+#   
+#   tableau <- tableau %>%
+#     mutate(nameVar1 = nameVar1 %>% as.factor() %>% fct_inorder()) 
+#   
+#   pvalue <- as.data.frame(chi) %>%
+#     rownames_to_column() %>%
+#     filter(rowname == "p.value") %>%
+#     select(-rowname) %>%
+#     t() %>% 
+#     as.data.frame() %>%
+#     rownames_to_column()
+#   names(pvalue) <- c("nameVar1", "p.valeur")
+#   pvalue$pvalue <- pvalue$p.valeur %>% 
+#     as.numeric()
+#   pvalue$pvalue <- case_when(
+#     pvalue$pvalue < 0.001 ~ "<0.001", 
+#     pvalue$pvalue >= 0.001 ~ paste0("=", round(pvalue$pvalue, digits = 2)))
+#   
+#   
+#   ## Mise en forme ----
+#   groups <- data.frame(
+#     nameVar1 = unique(tableau$nameVar1))
+#   groups <- left_join(groups, 
+#                       count(tableau, nameVar1))
+#   group <- groups$n
+#   names(group) <- groups$nameVar1
+#   names(group) <- paste0(names(group), " (p ", pvalue$pvalue, ")")
+#   
+#   pvalue <- pvalue %>% left_join(group %>% 
+#                                    as.data.frame() %>% 
+#                                    rownames_to_column(var = "nameVar1"))
+#   
+#   pvaleur <- pvalue$.
+#   names(pvaleur) <- pvalue$pvalue
+#   
+#   
+#   palette <- c("#fc8d59", "#91bfdb", "#000000")
+#   
+#   
+#   names(tableau)[1] <- " "
+#   
+#   tableau <- tableau %>%
+#     select(-nameVar1)
+#   cleanresidus <- cleanresidus %>%
+#     select(-nameVar1)
+#   
+#   
+#   tableau_beau <- flextable(tableau) %>%
+#     colformat_double(digits = 1) %>%
+#     theme_booktabs() %>%
+#     fontsize(size = 9, part = "all") %>%
+#     autofit()
+#   
+#   ####
+#   
+#   tableau_beau <- tableau %>%
+#     kbl(digits = 1, booktabs = T, longtable = TRUE,
+#         #format = "latex",
+#         col.names = linebreak(names(tableau), align = "c"),
+#         caption = tableau_titre) %>%
+#     kable_styling(
+#       font_size = 9,
+#       latex_options = c("hold_position", "scale_down", "repeat_header")) %>%
+#     pack_rows(index=group)
+#   # n <- length(unique(data[, by] %>% unlist()))
+#   # for(k in 1+(1:n)){
+#   #   tableau_beau <- tableau_beau %>%
+#   #     column_spec(k, 
+#   #                 color = case_when(
+#   #                   cleanresidus[[k]] >= 2 ~ palette[1],
+#   #                   cleanresidus[[k]] <= -2 ~ palette[2], 
+#   #                   TRUE ~ palette[3]), 
+#   #                 bold = case_when(
+#   #                   cleanresidus[[k]] >= 2 ~ T,
+#   #                   cleanresidus[[k]] <= -2 ~ T, 
+#   #                   TRUE ~ F))
+#   # }
+#   # tableau_beau <- tableau_beau %>%
+#   #  # add_header_above(c(" " = 1, by = n, " " = 1), bold = TRUE) %>%
+#   #   kableExtra::footnote(general = c("Test du khi2 : p = pvalue, \\\\textcolor[HTML]{91bfdb}{bleu} = résidu < 2, \\\\textcolor[HTML]{fc8d59}{rouge} = résidu > 2", 
+#   #                        paste0("Source : ", source),
+#   #                        paste0("Champ : ", champ), 
+#   #                        paste0("Lecture : ", lecture)),
+#   #            escape = F)
+#   return(tableau)
+# }
 
   
   

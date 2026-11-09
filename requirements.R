@@ -1,4 +1,4 @@
-packagesList <- c("haven",
+1packagesList <- c("haven",
                  "labelled", 
                  "git2r", 
                  "tidyverse", 

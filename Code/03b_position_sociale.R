@@ -1,25 +1,89 @@
+##############################################################################
+#
+#  TYPOLOGIE DES MÉNAGES : ACM SPÉCIFIQUE + CAH
+#  Enquête Budget de famille (BDF)
+#
+#  Plan du script :
+#    1. Paramètres, packages et chargement des données
+#    2. Préparation des données ménages (types de ménage, écart d'âge)
+#    3. Exploration : types de ménage selon l'âge de la personne de référence
+#    4. Sélection du champ et tableau descriptif par année d'enquête
+#    5. Recodage des variables de l'analyse
+#    6. Construction des jeux de données de l'ACM (actives / supplémentaires)
+#    7. ACM spécifique (speMCA)
+#    8. Classification ascendante hiérarchique (CAH)
+#    9. Construction et nommage de la typologie
+#   10. Visualisations : plan factoriel et dendrogramme
+#   11. Tableaux de composition des clusters
+#   12. Position des clusters sur les axes de l'ACM
+#   13. Aides à l'interprétation des axes (contributions, cos2, v-tests)
+#   14. Sauvegarde des résultats et nettoyage
+#
+##############################################################################
 
-library(GDAtools)
-library(cluster)
 
-library(kableExtra)
+##############################################################################
+# 1. PARAMÈTRES, PACKAGES ET CHARGEMENT DES DONNÉES ####
+##############################################################################
 
-infosBDF <<- readRDS("Data_output/infosBDF.Rds")
+## 1.1 Packages ----
 
-
-
-#familles <- readRDS("Data_output/data_familles_parents.Rds")
-familles <- readRDS("Data_output/data_recode/menages.Rds")
-
-familles$TDM8
-familles$AGPR
-
-library(dplyr)
-library(ggplot2)
-
+library(GDAtools)     # ACM spécifique (speMCA, getindexcat, supvars...)
+library(cluster)      # daisy() : matrice de distances
+library(kableExtra)   # tableaux LaTeX
 library(dplyr)
 library(ggplot2)
 library(RColorBrewer)
+library(officer)      # export Word
+library(explor)       # exploration interactive de l'ACM
+library(guideR)       # graphiques d'inertie de la CAH
+library(scales)
+library(dendextend)   # dendrogrammes
+library(ggdendro)
+library(ggh4x)        # facettes avec échelles libres
+
+# NB : les packages suivants sont utilisés plus bas (via le tidyverse ou
+# gtsummary) ; ils sont chargés ici explicitement par sécurité.
+library(forcats)      # fct_recode, fct_relevel, fct_na_value_to_level...
+library(stringr)      # str_ends, str_replace...
+library(tidyr)        # pivot_longer, separate
+library(purrr)        # map
+library(tibble)       # add_column, rownames_to_column
+library(srvyr)        # as_survey_design
+library(gtsummary)    # tbl_svysummary
+library(flextable)    # as_flex_table, font, fontsize, autofit
+library(ggthemes)     # theme_tufte
+library(ggrepel)      # geom_text_repel
+
+# NB : les fonctions insert_line_breaks(), rec_*() et saveTableau() proviennent
+# de vos fonctions personnelles (chargées en amont du script).
+
+## 1.2 Paramètres du champ d'étude ----
+
+# Âges minimal et maximal retenus (au moins un des deux conjoints doit
+# être dans cette tranche d'âge)
+age_min <- 21
+age_max <- 60
+
+## 1.3 Chargement des données ----
+
+# Informations sur l'enquête (nom, vague...) : variable globale (<<-)
+infosBDF <<- readRDS("Data_output/infosBDF.Rds")
+
+# Données ménages recodées
+#familles <- readRDS("Data_output/data_familles_parents.Rds")
+familles <- readRDS("Data_output/data_recode/menages.Rds")
+
+# Vérification rapide des variables clés
+familles$TDM8   # type de ménage en 8 modalités
+familles$AGPR   # âge de la personne de référence
+
+
+##############################################################################
+# 2. PRÉPARATION DES DONNÉES MÉNAGES ####
+##############################################################################
+
+# Conversion en facteurs + calcul de l'écart d'âge homme - femme
 familles <- familles %>%
   mutate(TDM8 = as.factor(TDM8)) %>%
   mutate(TDM8_SEXE = as.factor(TDM8_SEXE)) %>%
@@ -27,22 +91,21 @@ familles <- familles %>%
   mutate(MENAGE_PUBLICPRIVE = as.factor(MENAGE_PUBLICPRIVE)) %>%
   mutate(n_Diffage_HF = AGE_H - AGE_F)
 
+# Retours à la ligne dans les libellés (pour les légendes de graphiques)
+levels(familles$TDM8) <- sapply(levels(familles$TDM8),
+                                function(x){ insert_line_breaks(x, 30) },
+                                USE.NAMES = F)
 
 
-levels(familles$TDM8) <- sapply(levels(familles$TDM8),function(x){  insert_line_breaks(x, 30)}, USE.NAMES = F)
+##############################################################################
+# 3. EXPLORATION : TYPES DE MÉNAGE SELON L'ÂGE DE LA PERSONNE DE RÉFÉRENCE ####
+##############################################################################
 
-
-
-
-
-age_min <- 21
-age_max <- 60
-
-
+## 3.1 Effectifs bruts (non pondérés), en couleur ----
 
 familles %>%
   filter(!is.na(AGEPR), !is.na(TDM8)) %>%
-  count(AGEPR , TDM8) %>%
+  count(AGEPR, TDM8) %>%
   group_by(AGEPR) %>%
   mutate(prop = n / sum(n)) %>%
   ggplot(aes(x = AGEPR, y = n, fill = TDM8)) +
@@ -60,12 +123,15 @@ familles %>%
     legend.title = element_text(face = "bold")
   ) +
   guides(fill = guide_legend(nrow = 2, byrow = TRUE)) +
-  geom_vline(aes(xintercept = age_min)) + 
-  geom_vline(aes(xintercept = age_max)) 
+  # bornes du champ retenu
+  geom_vline(aes(xintercept = age_min)) +
+  geom_vline(aes(xintercept = age_max))
+
+## 3.2 Proportions pondérées, en niveaux de gris (version publication) ----
 
 familles %>%
   filter(!is.na(AGEPR), !is.na(TDM8)) %>%
-  count(AGEPR , TDM8, wt = PONDMEN) %>%
+  count(AGEPR, TDM8, wt = PONDMEN) %>%
   group_by(AGEPR) %>%
   mutate(prop = n / sum(n)) %>%
   ggplot(aes(x = AGEPR, y = prop, fill = TDM8)) +
@@ -83,45 +149,51 @@ familles %>%
     legend.title = element_text(face = "bold")
   ) +
   guides(fill = guide_legend(nrow = 2, byrow = TRUE)) +
-  geom_vline(aes(xintercept = age_min)) + 
-  geom_vline(aes(xintercept = age_max)) 
+  geom_vline(aes(xintercept = age_min)) +
+  geom_vline(aes(xintercept = age_max))
 
 
+##############################################################################
+# 4. SÉLECTION DU CHAMP ET TABLEAU DESCRIPTIF PAR ANNÉE D'ENQUÊTE ####
+##############################################################################
 
+## 4.1 Sélection du champ ----
+
+# On garde les ménages dont la personne de référence OU le conjoint
+# a entre age_min et age_max ans
 familles <- familles %>%
   filter(AGEPR %in% age_min:age_max | AGECJ %in% age_min:age_max)
 
+## 4.2 Écart d'âge au sein des couples (catégorisé) ----
+
 summary(familles$n_Diffage_HF)
+
+# Uniquement pour les couples de sexes différents
 familles <- familles %>%
   mutate(n_Diffage_HF_cut = case_when(
-    COUPLE_SEXE == "Couple de sexes différents" & n_Diffage_HF < -2 ~ "Femme plus agée que l'homme (+ de 2 ans d'écart)", 
-    COUPLE_SEXE == "Couple de sexes différents" & n_Diffage_HF < 2 ~ "Conjoints du même age (+- 2 ans d'écart)", 
-    COUPLE_SEXE == "Couple de sexes différents" & n_Diffage_HF < 7 ~ "Homme plus agé que la femme (- de 7 ans d'écart)", 
-    COUPLE_SEXE == "Couple de sexes différents" & n_Diffage_HF >= 7  ~ "Homme plus agé que la femme (+ de 7 ans d'écart)")
+    COUPLE_SEXE == "Couple de sexes différents" & n_Diffage_HF < -2 ~ "Femme plus âgée que l'homme (plus de 2 ans d'écart)",
+    COUPLE_SEXE == "Couple de sexes différents" & n_Diffage_HF < 2  ~ "Conjoints du même âge (± 2 ans d'écart)",
+    COUPLE_SEXE == "Couple de sexes différents" & n_Diffage_HF < 7  ~ "Homme plus âgé que la femme (de 2 à 7 ans d'écart)",
+    COUPLE_SEXE == "Couple de sexes différents" & n_Diffage_HF >= 7 ~ "Homme plus âgé que la femme (plus de 7 ans d'écart)")
   ) %>%
   mutate(n_Diffage_HF_cut = as.factor(n_Diffage_HF_cut))
-freq(familles$n_Diffage_HF_cut)         
-familles$COUPLE_SEXE       
 
+freq(familles$n_Diffage_HF_cut)
+familles$COUPLE_SEXE
 
+## 4.3 Tableau descriptif (type de ménage, sexe, par année d'enquête) ----
 
-# library(factoextra)
-# library(tidyverse)
-# library(data.table)
-# library("janitor")
-# library(ggrepel)
 dir.create("Resultats")
-library(officer)
 doc <- read_docx()
 
 tab <- familles %>%
   mutate(Effectifs = T) %>%
   as_survey_design(weights = PONDMEN) %>%
   tbl_svysummary(
-    include = c("TDM8", "TDM8_SEXE",  "ANNEE_BDF", "Effectifs"), 
-    statistic = list(all_categorical() ~ "{p}", 
+    include = c("TDM8", "TDM8_SEXE", "ANNEE_BDF", "Effectifs"),
+    statistic = list(all_categorical() ~ "{p}",
                      Effectifs ~ "{n_unweighted}"),
-    by = "ANNEE_BDF", 
+    by = "ANNEE_BDF",
     percent = "column") %>%
   add_overall(last = T) %>%
   as_flex_table() |>
@@ -130,10 +202,11 @@ tab <- familles %>%
   autofit()
 tab
 
+# Export Word
 doc <- doc %>%
-  body_add_break() |> 
+  body_add_break() |>
   body_add_flextable(
-    tab |> 
+    tab |>
       border_remove() |>
       hline_top(border = fp_border(width = 1)) |>
       hline_bottom(border = fp_border(width = 1)) |>
@@ -142,22 +215,28 @@ doc <- doc %>%
 print(doc, target = "Resultats/resultats_menages_age.docx")
 
 
+##############################################################################
+# 5. RECODAGE DES VARIABLES DE L'ANALYSE ####
+##############################################################################
 
-# Sélection des variables de l'analyse ----
-
-# On garde tous les individus mais on ne sélectionne ici que les variables actives
+# On garde tous les individus ; on ne sélectionne ici que les variables
+# qui serviront à l'analyse.
 
 names(familles)
 
+## 5.1 Contrôle des variables numériques d'origine ----
 
 summary(familles$n_REVENUS_indiv_H)
 summary(familles$n_REVENUS_indiv_F)
 
-dep_men <- readRDS("Data_output/DepMenages.Rds")
-
 summary(familles$n_RevenusContribF)
 freq(familles$n_RevenusContribF)
 summary(familles$NIVIE)
+
+## 5.2 Recodages (fonctions rec_* personnelles) ----
+
+# Données de dépenses des ménages (pour le statut d'occupation du logement)
+dep_men <- readRDS("Data_output/DepMenages.Rds")
 
 familles <- familles %>%
   rec_PROP("n_RevenusContribF", NewVar = "n_RevenusContribF_cut") %>%
@@ -167,12 +246,14 @@ familles <- familles %>%
   rec_TYPMEN(Var = "TYPMEN15", "TYPMEN") %>%
   rec_REVENUS(Var = "NIVIE", NewVar = "NIVIEcut") %>%
   rec_REVENUS(Var = "REVSOC", "REVSOCcut") %>%
-  rec_NENFANTS(Var = "NENFANTS")  %>%
+  rec_NENFANTS(Var = "NENFANTS") %>%
   rec_TAU() %>%
   rec_STALOG() %>%
   rec_TYPLOG() %>%
   rec_PATRIB() %>%
   rec_TYPVOIS()
+
+## 5.3 Vérification des variables recodées ----
 
 # Variables numériques
 summary(familles$n_RevenusContribF)
@@ -195,170 +276,380 @@ freq(familles$MENAGE_RAPPORT_IMMIGR)
 freq(familles$MENAGE_PUBLICPRIVE)
 freq(familles$n_Diffage_HF_cut)
 
-d_acm <- familles %>% 
-  #rename(DNIVIE = "DNIVIE2") %>%
-  select( 
+
+##############################################################################
+# 6. CONSTRUCTION DES JEUX DE DONNÉES DE L'ACM ####
+##############################################################################
+
+## 6.1 Variables actives ----
+
+d_acm <- familles %>%
+  select(
     #starts_with("n_REVENUS_indiv"),
     #starts_with("n_RevenusContribF"),
     #starts_with("n_PATRIMOINEcut"),
-    starts_with("CS12_"), 
-    starts_with("DIP7_"), 
-    starts_with("TYPEMPLOI_"),
-    starts_with("SITUA_"),
+    starts_with("CS12_"),        # catégorie socioprofessionnelle
+    starts_with("DIP7_"),        # diplôme
+    starts_with("TYPEMPLOI_"),   # type d'emploi
+    starts_with("SITUA_"),       # situation d'activité
     MENAGE_RAPPORT_IMMIGR,
-    MENAGE_PUBLICPRIVE, 
-    COUPLE_SEXE, 
+    MENAGE_PUBLICPRIVE,
+    COUPLE_SEXE,
     n_Diffage_HF_cut,
-    TYPVOIS, 
+    TYPVOIS,
     #starts_with("IMMIGR"),
     #NENFANTS, TYPMEN,
-    NIVIEcut, 
-    #NIVIEcut,
-    TAU, TYPLOG, STALOG, PATRIB)  %>%
+    NIVIEcut,
+    TAU, TYPLOG, STALOG, PATRIB) %>%
   select(-ends_with("2")) %>%
   mutate_all(factor)
 names(d_acm)
 
-
 lapply(d_acm, freq)
 
-# Vaiables supplémentaires 
+## 6.2 Variables supplémentaires (illustratives) ----
 
 d_acm_sup <- familles %>%
-  select(starts_with("NAIS7_"), 
-         starts_with("NATIO7_"), 
+  select(starts_with("NAIS7_"),
+         starts_with("NATIO7_"),
          starts_with("AG6_"),
          n_RevenusContribF_cut,
          NENFANTS, TYPMEN, TDM8, TDM8_SEXE, TAF) %>%
-  mutate(TDM8 = as.factor(TDM8), 
+  mutate(TDM8 = as.factor(TDM8),
          TDM8_SEXE = as.factor(TDM8_SEXE))
 
 lapply(d_acm_sup, class)
 
-# On met la variable de poids à l'echelle 
+## 6.3 Pondération ----
+
+# On met la variable de poids à l'échelle (moyenne = 1)
 summary(familles$PONDMEN)
-d_acm$poids <- familles$PONDMEN/mean(familles$PONDMEN)
+d_acm$poids <- familles$PONDMEN / mean(familles$PONDMEN)
 
 poidsACMspe <- d_acm$poids
 
 d_acm <- d_acm %>% select(-poids)
 
-# Sélection des modalités à mettre en supplémentaire ----
+## 6.4 Modalités mises en supplémentaire (ACM spécifique) ----
 
-# on remplace les NA par une modalité "vide"
-d_acm <- d_acm %>% 
+# On remplace les NA par une modalité "NA" explicite
+d_acm <- d_acm %>%
   mutate_if(is.factor,
             fct_na_value_to_level,
-            level = "NA") %>% 
+            level = "NA") %>%
   droplevels()
 
-
+# Liste de toutes les modalités et de leur numéro d'index
 liste_moda <- getindexcat(as.data.frame(d_acm))
 liste_moda
 
+# Modalités "passives" exclues de la construction des axes :
+# valeurs manquantes + modalités d'inactivité (retraité-e-s, étudiant-e-s, autres inactifs)
 index_modasup <- which(str_ends(liste_moda, ".NA")
-                       | str_ends(liste_moda, ".Retraité-e") 
+                       | str_ends(liste_moda, ".Retraité-e")
                        | str_ends(liste_moda, ".Retraité-e ou retiré-e des affaires ou en préretraite")
-                       | str_ends(liste_moda, ".Etudiant-e, élève, en formation ou en stage non rémunéré") 
+                       | str_ends(liste_moda, ".Etudiant-e, élève, en formation ou en stage non rémunéré")
                        | str_ends(liste_moda, ".Autre inactif-ve"))
-# numéros d'index des modalités "vide"
+
+# Numéros d'index des modalités mises en supplémentaire
 index_modasup
 liste_moda[index_modasup]
 freq(familles$SITUA_F)
 
-# Réalisation de l'ACM spé ----
 
-acm_spe <- speMCA(as.data.frame(d_acm), 
+##############################################################################
+# 7. ACM SPÉCIFIQUE ####
+##############################################################################
+
+## 7.1 Réalisation de l'ACM ----
+
+acm_spe <- speMCA(as.data.frame(d_acm),
                   excl = index_modasup,
                   ncp = 43,
                   row.w = poidsACMspe)
 
+# plot.speMCA(acm_spe, type = "v", axes = c(1, 2), cex = 0.1)
+# plot.speMCA(acm_spe, type = "v", axes = c(3, 4))
 
-# plot.speMCA(acm_spe, type="v", axes=c(1,2), cex = 0.1)
-# plot.speMCA(acm_spe, type="v", axes=c(3,4))
-#install.packages("explor")
-#library(explor)
-#explor(acm_spe)
+## 7.2 Variables supplémentaires ----
 
-# données sur les variables supplémentaires
+# Coordonnées des variables supplémentaires
+acm_spe$supv <- speMCA_varsup(acm_spe, as.data.frame(d_acm_sup))
 acm_sup <- supvars(acm_spe, d_acm_sup)
+
+# Exploration interactive
+#install.packages("explor")
 #explor(acm_spe)
+coord <- acm_sup$coord
 
+## 7.3 Choix du nombre d'axes à retenir ----
 
+# Éboulis des valeurs propres (brutes puis modifiées)
 barplot(acm_spe$eig$rate[1:20])
+barplot(acm_spe$eig$mrate[1:20])
 
+# Dérivée seconde (recherche d'un "coude")
 plot(acm_spe$eig$rate[1:20] %>% diff() %>% diff(), type = "b")
 abline(h = 0)
 acm_spe$eig$rate[1:20] %>% diff() %>% diff()
 
+# Nombre d'axes retenus et inertie cumulée correspondante
 acmstop <- 7
 sum(acm_spe$eig$rate[1:acmstop])
 
-
-ggplot(
+# Graphique de l'inertie  (axes retenus en gris foncé)
+p1 <- ggplot(
   data.frame(
     axe = factor(1:15),
     inertie = acm_spe$eig$rate[1:15],
-    keep = c(rep(T, 7), rep(F, 15-7))
+    inertie_modif = acm_spe$eig$mrate[1:15],
+    keep = c(rep(T, acmstop), rep(F, 15 - acmstop))
   ),
   aes(x = axe, y = inertie, fill = keep),
-  
 ) +
   geom_col() +
-  #geom_qq_line()+
+  #geom_qq_line() +
   geom_text(
     aes(label = scales::label_number(
       decimal.mark = ",",
       accuracy = 0.1
     )(inertie)),
     vjust = -0.3
-  ) + 
+  ) +
   labs(
     x = "Dimension de l'ACM",
     y = "Inertie (en %)"
   ) +
-  scale_fill_grey(start = 0.8, end = 0.2) +
+  scale_fill_grey(start = 0.7, end = 0.2) +
+  theme_tufte() +
+  theme(legend.position = "no")
+p1
+
+# Graphique de l'inertie modifiée (axes retenus en gris foncé)
+p2 <- ggplot(
+  data.frame(
+    axe = factor(1:15),
+    inertie = acm_spe$eig$rate[1:15],
+    inertie_modif = acm_spe$eig$mrate[1:15],
+    keep = c(rep(T, acmstop), rep(F, 15 - acmstop))
+  ),
+  aes(x = axe, y = inertie_modif, fill = keep),
+) +
+  geom_col() +
+  #geom_qq_line() +
+  geom_text(
+    aes(label = scales::label_number(
+      decimal.mark = ",",
+      accuracy = 0.1
+    )(inertie_modif)),
+    vjust = -0.3
+  ) +
+  labs(
+    x = "Dimension de l'ACM",
+    y = "Inertie modifiée (en %)"
+  ) +
+  scale_fill_grey(start = 0.7, end = 0.2) +
   theme_tufte() +
   theme(legend.position = "no")
 
-# Variables illustratives pour l'ACM 
+p2
+p1/p2
 
-# Pour avoir les données pour les variables suplémentaires
+# Pour avoir les données des variables supplémentaires :
 #acm_spe_varssup <- supvars(acm_spe, vars_sup)
-library(explor)
 #explor::explor(acm_spe)
-coord <- acm_sup$coord
 
-# CAH ----
+
+##############################################################################
+# 8. AIDES À L'INTERPRÉTATION DES AXES ####
+##############################################################################
+
+## 8.1 Variance expliquée par axe ----
+
+variances <- as.data.frame(acm_spe$eig$rate[1:15]) %>%
+  add_column(Axes = factor(paste("Axe", 1:15))) %>%
+  rename(`% de variance` = `acm_spe$eig$rate[1:15]`) %>%
+  mutate(Axes = fct_relevel(Axes, paste("Axe", 1:15)))
+
+## 8.2 Indicateurs statistiques des modalités actives ----
+
+### Fréquences ----
+# NB : si le renommage échoue, vérifier le nom de colonne produit par unlist(map(...))
+frequences <- as.data.frame(unlist(map(bind_cols(d_acm, d_acm_sup), table))) %>%
+  mutate(labels_longs = rownames(.)) %>%
+  rename(n = "unlist(map(bind_cols(d_acm, d_acm_sup), table))") %>%
+  separate(labels_longs, c("variables", "modalites"), sep = "\\.") %>%
+  group_by(variables) %>%
+  mutate(pourcentage = round(100 * n / nrow(d_acm), 1)) %>%
+  ungroup() %>%
+  select(variables, modalites, n, pourcentage)  # variables dans un ordre plus lisible
+
+# On enlève les lignes qui correspondent aux modalités vides
+#frequences <- frequences[-index_modasup, ]
+
+### Coordonnées ----
+coordonnees <- as.data.frame(round(acm_spe$var$coord, 2)) %>%
+  rename_all(tolower) %>%
+  rename_all(~str_replace(., " ", "")) %>%
+  rename_all(~str_c(., "coord", sep = "_")) %>%
+  rownames_to_column(var = "modalites") %>%
+  separate(modalites, c("variables", "modalites"), sep = "\\.")
+
+### Contributions ----
+contributions <- as.data.frame(round(acm_spe$var$contrib, 2)) %>%
+  rename_all(tolower) %>%
+  rename_all(~str_replace(., " ", "")) %>%
+  rename_all(~str_c(., "contrib", sep = "_")) %>%   # ex. "dim1_contrib"
+  rownames_to_column(var = "modalites") %>%
+  separate(modalites, c("variables", "modalites"), sep = "\\.")
+
+### Cos2 (qualité de représentation) ----
+cos2 <- as.data.frame(round(acm_spe$var$cos2, 2)) %>%
+  rename_all(tolower) %>%
+  rename_all(~str_replace(., " ", "")) %>%
+  rename_all(~str_c(., "cos2", sep = "_")) %>%
+  rownames_to_column(var = "modalites") %>%
+  separate(modalites, c("variables", "modalites"), sep = "\\.")
+
+### V-tests ----
+vtest <- as.data.frame(round(acm_spe$var$v.test, 2)) %>%
+  rename_all(tolower) %>%
+  rename_all(~str_replace(., " ", "")) %>%
+  rename_all(~str_c(., "vtest", sep = "_")) %>%
+  rownames_to_column(var = "modalites") %>%
+  separate(modalites, c("variables", "modalites"), sep = "\\.")
+
+### Assemblage ----
+resultats_actives <- frequences %>%
+  right_join(coordonnees, by = c("variables", "modalites")) %>%
+  right_join(contributions, by = c("variables", "modalites")) %>%
+  right_join(cos2, by = c("variables", "modalites")) %>%
+  right_join(vtest, by = c("variables", "modalites")) %>%
+  # colonne permettant de distinguer plus tard des variables supplémentaires
+  mutate(type = "Variable active") %>%
+  select(type, variables, modalites, n, pourcentage,
+         contains(paste0("dim.", 1:8, "_")))
+
+## 8.3 Tableaux des contributions (un par axe retenu) ----
+
+sum(variances$`% de variance`[1:acmstop])
+dim <- 1
+tabcontrib <- lapply(1:acmstop, function(dim){
+  names(resultats_actives)
+  
+  # Sélection des bonnes lignes et colonnes
+  tab <- resultats_actives %>%
+    select(c(Variable = "variables", 
+             Modalité = "modalites", 
+             Effectifs = "n", 
+             Freq. = "pourcentage",
+             Contrib. = paste0("dim.", dim, "_contrib"),
+             Coord. = paste0("dim.", dim, "_coord"), 
+             Cos2. = paste0("dim.", dim, "_cos2"))) %>%
+    mutate(Variable = str_remove(Variable, "n_")) %>%
+    mutate(Echelle = case_when(
+      str_ends(Variable, "_H") ~ "Homme", 
+      str_ends(Variable, "_F") ~ "Femme", 
+      TRUE ~ "Ménage"
+    )) %>%
+    mutate(Pôle = case_when(
+      Coord. > 0 ~ "Pôle positif",
+      Coord. < 0 ~ "Pôle negatif"
+    )) %>%
+    relocate(Pôle, .before = Variable) %>%
+    relocate(Echelle, .after = "Variable")
+    
+    
+  
+  # Modalités contribuant plus que la moyenne
+  m <- mean(tab$Contrib.)
+  tab <- tab %>%
+    filter(Contrib. > m) %>%
+    arrange(Pôle, desc(Contrib.))
+  
+  
+  return(tab)
+}
+)
+
+
+doc <- read_docx() %>%
+  body_set_default_section(
+    prop_section(
+      page_size = page_size(orient = "landscape")))
+
+for(k in 1:acmstop){
+  doc <- doc %>%
+    body_add_break() |>
+    body_add(paste0("Contributions > moyenne pour axe ", k)) |>
+    body_add_flextable(
+      tabcontrib[[k]] %>%
+        flextable() %>%
+        merge_v(j = "Pôle") %>%
+        flextable::rotate(j = "Pôle", rotation = "btlr" ) %>%
+        valign(j = "Pôle", valign = "center") %>%
+        align(j = "Pôle", align = "center") %>%
+        hline(
+          i = sum(tabcontrib[[k]]$Pôle == "Pôle positif"),
+          border = fp_border(color = "black", width = 1),
+          part = "body"
+        ) %>%
+        font(fontname = "Garamond", part = "all") |>
+        fontsize(size = 10, part = "all") |>
+        autofit() 
+    )
+}
+
+print(doc, target = "Resultats/tables_contributions.docx")
+
+
+
+
+
+
+
+
+
+
+
+##############################################################################
+# 9. CLASSIFICATION ASCENDANTE HIÉRARCHIQUE (CAH) ####
+##############################################################################
+
+## 9.1 Calcul de l'arbre ----
+
+# Coordonnées des individus sur les axes retenus
 d_cah <- acm_spe$ind$coord[, 1:acmstop]
 
-md <- daisy(d_cah, metric = "euclidean") # matrice de distances
+md <- daisy(d_cah, metric = "euclidean")        # matrice de distances
 
-arbre <- hclust(md, method = "ward.D2") # agrégation critère de ward
+arbre <- hclust(md, method = "ward.D2")         # agrégation selon le critère de Ward
 arbre
 dend <- as.dendrogram(arbre)
 
 plot(dend)
 
+## 8.2 Choix du nombre de classes : inerties (graphiques de base) ----
 
 inertie <- sort(arbre$height, decreasing = TRUE)
 plot(inertie[1:20], type = "s", xlab = "Nombre de classes", ylab = "Inertie") %>%
   grid
 
-plot(inertie[1:20] %>% 
+# Dérivée seconde de l'inertie
+plot(inertie[1:20] %>%
        diff() %>%
        diff(), type = "b")
 abline(h = 0)
-inertie[1:20] %>% 
+inertie[1:20] %>%
   diff() %>%
   diff()
 
-library(ggplot2)
-library(guideR)
-library(scales)
+## 8.3 Choix du nombre de classes : graphiques guideR (niveaux de gris) ----
 
-keep <- c(rep(T, 6), rep(F, 15-6))
-p<- arbre |>
+# Nombre de classes retenues : 6 (les 6 premières barres sont foncées)
+keep <- c(rep(T, 6), rep(F, 15 - 6))
+
+p <- arbre |>
   guideR::plot_inertia_from_tree() &
   ggthemes::theme_tufte() &
   theme(panel.grid = element_line(linewidth = 0.3, colour = "grey90"))
@@ -366,167 +657,87 @@ p
 class(p)
 summary(p)
 
-p[[1]] <- p[[1]] + 
+### Panneau 1 : inertie ----
+p[[1]] <- p[[1]] +
   aes(color = c(keep[2:15], F), group = 2) +
-  labs(y = "Inertie", 
+  labs(y = "Inertie",
        x = "") +
   scale_color_grey(start = 0.8, end = 0.4) +
   theme(legend.position = "none")
 p[[1]]
 
+### Panneau 2 : perte d'inertie absolue ----
 class(p[[2]])
 str(p[[2]])
 summary(p[[2]])
 p[[2]]$layers[[1]]$aes_params$fill <- NULL
 p[[2]]$layers[[1]]$mapping
 
-p[[2]] <- p[[2]] + 
+p[[2]] <- p[[2]] +
   aes(fill = keep) +
-  labs(y = "Perte d'inertie\nabsolue", 
+  labs(y = "Perte d'inertie\nabsolue",
        x = "") +
   scale_fill_grey(start = 0.8, end = 0.4) +
   theme(legend.position = "none")
 p[[2]]
-summary(p[[2]])  
+summary(p[[2]])
 
+### Panneau 3 : perte d'inertie relative ----
 summary(p[[3]])
 p[[3]]$layers[[1]]$aes_params$colour <- NULL
 p[[3]]$layers[[2]]$aes_params$colour <- NULL
 p[[3]]$layers[[1]]$mapping
 p[[3]] <- p[[3]] +
   aes(color = c(keep[2:15], F), group = 1) +
-  labs(y = "Perte d'inertie\nrelative", 
+  labs(y = "Perte d'inertie\nrelative",
        x = "Nombre de clusters") +
   scale_color_grey(start = 0.8, end = 0.4) +
   theme(legend.position = "none")
 p[[3]]
 
-
 p
 
-inertie <- guideR::get_inertia_from_tree(arbre)[1:15, ]
-inertie$keep = c(rep(TRUE, 6), rep(FALSE, 9))
-inertie$classes <- factor(
-  paste0(0:14, " à ", 1:15),
-  levels = paste0(0:14, " à ", 1:15),
-  ordered = TRUE
-)
 
-ggplot(inertie, aes(x = classes, y = inertia, fill = keep)) +
-  geom_col() +
-  geom_text(
-    aes(label = label_number(
-      decimal.mark = ",",
-      accuracy = 1,
-    )(inertie$inertia)),
-    size = 3,
-    vjust = -0.3
-  ) +
-  labs(y = "Inertie") +
-  scale_fill_grey(start = 0.8, end = 0.2) +
-  scale_y_continuous(
-    expand = expansion(mult = c(0, 0.12))
-  ) +
-  theme_tufte() +
-  theme(legend.position = "none")
+##############################################################################
+# 9. CONSTRUCTION ET NOMMAGE DE LA TYPOLOGIE ####
+##############################################################################
 
-ggplot(inertie, aes(x = classes, y = absolute_loss, fill = keep)) +
-  geom_col() +
-  geom_text(
-    aes(label = label_number(
-      decimal.mark = ",",
-      accuracy = 1,
-    )(absolute_loss)),
-    size = 3,
-    vjust = 1
-  ) +
-  labs(y = "Perte d'inertie absolue") +
-  scale_fill_grey(start = 0.8, end = 0.2) +
-  scale_y_continuous(
-    expand = expansion(mult = c(0, 0.12))
-  ) +
-  theme_tufte() +
-  theme(legend.position = "none")
+## 9.1 Coupure de l'arbre en 6 classes ----
 
-
-ggplot(inertie, aes(x = classes, y = relative_loss, fill = keep)) +
-  geom_col() +
-  geom_text(
-    aes(label = label_number(
-      decimal.mark = ",",
-      accuracy = 0.01,
-    )(relative_loss)),
-    size = 3,
-    vjust = 1
-  ) +
-  labs(y = "Perte d'inertie relative") +
-  scale_fill_grey(start = 0.8, end = 0.2) +
-  scale_y_continuous(
-    expand = expansion(mult = c(0, 0.12))
-  ) +
-  theme_tufte() +
-  theme(legend.position = "none")
-
-
-
-
-
-
-inertie <- sort(arbre$height, decreasing = TRUE)
-
-df_inertie <- data.frame(
-  n_classes = length(arbre$height):1,
-  inertie = inertie
-)
-
-ggplot(df_inertie, aes(x = n_classes, y = inertie)) +
-  geom_step() +
-  geom_vline(xintercept = 6, linetype = "dashed", colour = "grey50") +
-  geom_point(data = subset(df_inertie, n_classes == 6)) +
-  scale_x_reverse(breaks = 1:20) +
-  scale_y_continuous(
-    labels = scales::label_number(decimal.mark = ",")
-  ) +
-  labs(
-    x = "Nombre de classes",
-    y = "Inertie"
-  ) +
-  theme_tufte()
-
-# sauts d'inertie à 7
+# Saut d'inertie à 6 classes
 typo <- cutree(arbre, 6)
 
 typo %>% freq
 
+## 9.2 Nommage et ordonnancement des classes ----
 
-
-# 
-# On intègre le résultat dans les données
 typo <- typo %>%
   as_factor() %>%
   fct_recode(
-    "Classes supérieures : cadres du privé et professions libérales (13%) [C6]" = "6",
-    'Classes moyennes salariés : biactivité et accession à la porpiété (24%) [C3]' = "3",
-    "Classes populaires précaires et isolées (11%) [C5]" = "5",
+    "Classes supérieures : diplômé-e-s, hauts revenus et patrimoines (13%) [C6]" = "6",
+    "Classes moyennes salariées : biactives et propriétaires (24%) [C3]" = "3",
+    "Classes populaires précaires et célibataires (11%) [C5]" = "5",
     "Classes populaires immigrées urbaines et mono-actives (7%) [C2]" = "2",
-    "Classes moyennes-supérieures urbaines : diplomées et salariées du public  (21%) [C4]" = "4",
-    "Classes populaires prériurbaines et rurales : petits indépendants et salariés non-qualifiés propriétaires (23%) [C1]" = "1"
+    "Classes moyennes urbaines : célibataires diplômé-e-s et locataires (21%) [C4]" = "4",
+    "Classes populaires périurbaines et rurales : petit-e-s indépendant-e-s et salarié-e-s subalternes propriétaires (23%) [C1]" = "1"
   ) %>%
+  # Ordre d'affichage : des classes populaires aux classes supérieures
   fct_relevel(
-    "Classes populaires précaires (11%) [C5]",
-    "Classes populaires immigrées urbaines (7%) [C2]",
-    "Petits indépendants et salariés subalternes du rural (23%) [C1]",
-    "'Petits-moyens' (24%) [C3]",
-    "Classes moyennes-supérieures du public (21%) [C4]",
-    "Classes supérieures à dominante économique/privé (13%) [C6]"
+    "Classes populaires précaires et célibataires (11%) [C5]",
+    "Classes populaires immigrées urbaines et mono-actives (7%) [C2]",
+    "Classes populaires périurbaines et rurales : petit-e-s indépendant-e-s et salarié-e-s subalternes propriétaires (23%) [C1]",
+    "Classes moyennes salariées : biactives et propriétaires (24%) [C3]",
+    "Classes moyennes urbaines : célibataires diplômé-e-s et locataires (21%) [C4]",
+    "Classes supérieures : diplômé-e-s, hauts revenus et patrimoines (13%) [C6]"
   )
 
+## 9.3 Contrôle des effectifs (bruts, puis pondérés) ----
 
 temp <- data.frame(typo, poidsACMspe)
 
-
 freq(temp$typo)
 
+# Pourcentages pondérés (à comparer avec ceux inscrits dans les libellés)
 temp %>%
   group_by(typo) %>%
   summarise(
@@ -537,15 +748,131 @@ temp %>%
     pct = n / sum(n) * 100
   )
 
-# Dendrogram avec nom des clusters 
+## 9.4 Ajout de la typologie comme variable supplémentaire de l'ACM ----
 
-library(dendextend)
-library(ggdendro)
+acm_spe$supv <- speMCA_varsup(acm_spe, as.data.frame(typo))
+#explor(acm_spe)
 
+
+##############################################################################
+# 10. VISUALISATIONS : PLAN FACTORIEL ET DENDROGRAMME ####
+##############################################################################
+
+## 10.1 Préparation des données du plan factoriel ----
+
+# Coordonnées des individus sur les 3 premiers axes
+coord_ind <- acm_spe$ind$coord[, 1:3] %>% as.data.frame()
+coord_ind$poids <- familles$PONDMEN
+coord_ind$typo <- typo
+levels(coord_ind$typo) <- sapply(levels(coord_ind$typo),
+                                 function(x){ insert_line_breaks(x, 28) })
+names(coord_ind)
+
+# Centres de gravité (pondérés) des classes
+centres <- coord_ind %>%
+  filter(!is.na(typo)) %>%
+  group_by(typo) %>%
+  summarise(
+    dim.1 = weighted.mean(dim.1, poids, na.rm = TRUE),
+    dim.2 = weighted.mean(dim.2, poids, na.rm = TRUE),
+    dim.3 = weighted.mean(dim.3, poids, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Décalage des étiquettes par rapport aux centres
+centres <- centres %>%
+  mutate(
+    dim.1_nudge = case_when(
+      abs(dim.1) > 1 ~ dim.1 * 1.1,
+      dim.1 < 0 ~ dim.1 - 0.05,
+      dim.1 > 0 ~ dim.1 + 0.05
+    ),
+    dim.2_nudge = case_when(
+      abs(dim.2) > 1 ~ dim.2 * 1.1,
+      dim.2 < 0 ~ dim.2 - 0.05,
+      dim.2 > 0 ~ dim.2 + 0.05
+    ),
+    dim.3_nudge = case_when(
+      abs(dim.3) > 1 ~ dim.3 * 1.1,
+      dim.3 < 0 ~ dim.3 - 0.05,
+      dim.3 > 0 ~ dim.3 + 0.05
+    )
+  )
+centres$dim.1_nudge
+
+## 10.2 Plan factoriel 1-2 avec ellipses de confiance par classe ----
+
+gg_acm <- ggplot(coord_ind, aes(x = dim.1, y = dim.2)) +
+  
+  # Axes factoriels
+  geom_hline(yintercept = 0, colour = "grey75", linewidth = 0.3) +
+  geom_vline(xintercept = 0, colour = "grey75", linewidth = 0.3) +
+  
+  # Nuage des individus
+  geom_point(
+    colour = "grey60",
+    alpha = 0.20,
+    size = 0.4
+  ) +
+  
+  # Ellipses par classe
+  stat_ellipse(
+    aes(group = typo, linetype = typo),
+    level = 0.85,
+    type = "norm",
+    linewidth = 0.8,
+    colour = "black",
+    na.rm = TRUE
+  ) +
+  
+  # Étiquettes des classes
+  geom_label(
+    data = centres,
+    aes(x = dim.1, y = dim.2, label = typo, nudge_x = dim.1_nudge, nudge_y = dim.2_nudge),
+    inherit.aes = FALSE,
+    colour = "black",
+    size = 2.7,
+    family = "Garamond",
+    fontface = "bold"
+  ) +
+  
+  # Six types de traits pour distinguer les classes
+  scale_linetype_manual(
+    values = c(
+      "solid",
+      "dashed",
+      "dotted",
+      "dotdash",
+      "longdash",
+      "twodash"
+    )
+  ) +
+  
+  labs(
+    x = paste0("Dimension 1 - Capital économique et propriété immobilière (", round(acm_spe$eig$mrate[1], 1), " %)"),
+    y = paste0("Dimension 2 - Capital culturel et scolaire et localisation résidentielle (", round(acm_spe$eig$mrate[2], 1), " %)"),
+    linetype = "Classes"
+  ) +
+  coord_equal() +
+  scale_x_continuous(limits = c(-1.6, 1.3)) +
+  scale_y_continuous(limits = c(-1, 1.6)) +
+  theme_tufte() +
+  
+  theme(
+    panel.grid = element_blank(),
+    axis.title = element_text(size = 11),
+    axis.text = element_text(size = 9),
+    legend.position = "no",
+    legend.title = element_text(face = "bold")
+  )
+
+gg_acm
+
+## 10.3 Dendrogramme avec le nom des clusters ----
 
 dend
 
-# Données nécessaires au ggplot
+### Données nécessaires au ggplot ----
 dd <- dendro_data(dend, type = "rectangle")
 
 # Ordre des individus sur le dendrogramme
@@ -588,25 +915,27 @@ labels_clusters <- left_join(
   by = "cluster"
 )
 
-
 # Marge pour placer les labels légèrement à droite des branches
 marge <- max(dd$segments$y, na.rm = TRUE) * 0.03
 
+### Troncature du dendrogramme (on coupe les branches sous la hauteur 40) ----
+h <- 40
 datadendplot <- dd$segments %>%
-  filter(y >= 40) %>%
-  mutate(yend = if_else(yend < 40, 40, yend))
+  filter(y >= h) %>%
+  mutate(yend = if_else(yend < h, h, yend))
 
-xcluster <-   datadendplot %>%
-  filter(yend == 40) %>%
+xcluster <- datadendplot %>%
+  filter(yend == h) %>%
   select(x)
+
 labels_clusters <- labels_clusters %>%
   arrange(y)
 labels_clusters$y2 <- xcluster$x
-labels_clusters$cluster <- sapply(as.character(labels_clusters$cluster), 
-                                  function(x){insert_line_breaks(x, 32)}) %>%
+labels_clusters$cluster <- sapply(as.character(labels_clusters$cluster),
+                                  function(x){ insert_line_breaks(x, 32) }) %>%
   as.factor()
 
-# Dendrogramme
+### Tracé du dendrogramme ----
 ggplot() +
   geom_segment(
     data = datadendplot,
@@ -615,11 +944,10 @@ ggplot() +
       y = x,
       xend = yend,
       yend = xend,
-      
     ),
     linewidth = 0.5,
   ) +
-  scale_x_reverse(limits = c(10, 90)) +
+  scale_x_reverse(limits = c(20, 86)) +
   geom_text(
     data = labels_clusters,
     aes(
@@ -629,8 +957,8 @@ ggplot() +
     ),
     hjust = 0,
     fontface = "bold",
-    size = 4) +
-  theme_tufte()+
+    size = 3) +
+  theme_tufte() +
   #theme_minimal() +
   theme(
     axis.text.y = element_blank(),
@@ -647,83 +975,137 @@ ggplot() +
     y = NULL
   )
 
+##############################################################################
+# 11. TABLEAUX DE COMPOSITION DES CLUSTERS ####
+##############################################################################
 
+## 11.1 Variables actives ----
 
-
-
-# Taleau stats des dans les clusters ----
 d_acm$typo <- typo
 
+# On remet les NA (la modalité "NA" redevient une vraie valeur manquante)
 d_acm2 <- d_acm %>%
   #bind_cols(d_acm_sup) %>%
   mutate_if(is.factor,
-            fct_na_level_to_value, 
+            fct_na_level_to_value,
             extra_levels = "NA")
 
 nrow(d_acm2)
-tab <- joli_tableau(data = d_acm2, by = "typo", vars_quali = names(d_acm2), weigths = poidsACMspe, 
-                    tableau_titre = "Structure des clusters (variables actives)", source = paste0(infosBDF$nom, ", ", infosBDF$vague),
-                    champ = "ménages ordinaires formés par des adultes en ages de vivre avec des enfants.", 
-                    lecture = "blabla")
 
-tab <- tab %>%
-  column_spec(1, "2in") %>%
-  column_spec(2, "0.7in") %>%
-  column_spec(3, "0.7in") %>%
-  column_spec(4, "0.7in") %>%
-  column_spec(5, "0.7in") %>%
-  column_spec(6, "0.7in") %>%
-  column_spec(7, "0.7in") %>%
-  column_spec(8, "0.7in")  
-class(tab)
+d_acm2$PONDMEN <- poidsACMspe
+tab <- d_acm2 %>%
+  as_survey_design(weights = PONDMEN) %>%
+  select(-PONDMEN) %>%
+  tbl_svysummary(by = "typo", include = any_of(c("typo", names(d_acm2))),
+                 statistic = list(all_categorical() ~ "{p}"),
+                 missing = "always", 
+                 missing_text = "- Manquant ou non-concerné", 
+                 missing_stat = "[{p_miss}]") %>%
+  add_overall(last = T) %>%
+  add_p() %>%
+  modify_header(all_stat_cols() ~ "**{level}**", 
+                label = "**Variable active**")
 tab
-tab %>%
-  flextable() |>
+
+
+
+tab <- as_flex_table(tab)
+dataset <- tab$body$dataset
+
+lignes <- which(
+  dataset$label == "- Manquant ou non-concerné" &
+    c(dataset$label[-1] != dataset$label[-nrow(dataset)], TRUE)
+)
+
+tab_act <- tab %>%
+  italic(
+    i = ~label == "- Manquant ou non-concerné",
+    j = NULL
+  ) %>%
+  hline(
+    i = lignes,
+    border = fp_border(color = "grey60", width = 0.5),
+    part = "body"
+  ) %>%
   font(fontname = "Garamond", part = "all") |>
   fontsize(size = 10, part = "all") |>
   autofit()
 
-saveTableau(tab, type = "tab", label = "clusters_composition_act", 
-            description = "composition sociale des clusters",
-            ponderation = T, 
-            n = nrow(familles),
-            champ = paste0("Menages formés par individus agés de ", age_min, " à ", age_max, " ans."))
 
-### tableau des variables supplémentaires 
+
+## 11.2 Variables supplémentaires ----
 
 d_acm3 <- d_acm_sup %>%
   mutate_if(is.factor,
-            fct_na_level_to_value, 
+            fct_na_level_to_value,
             extra_levels = "NA")
 d_acm3$typo <- typo
 
 nrow(d_acm3)
-tab <- joli_tableau(data = d_acm3, by = "typo", vars_quali = names(d_acm3), weigths = poidsACMspe, 
-                    tableau_titre = "Structure des clusters (variables supplémentaires)", source = paste0(infosBDF$nom, ", ", infosBDF$vague),
-                    champ = "ménages ordinaires formés par des adultes (25-65 ans). (n = 12 355)", 
-                    lecture = "blabla")
-tab <- tab %>%
-  column_spec(1, "2in") %>%
-  column_spec(2, "0.7in") %>%
-  column_spec(3, "0.7in") %>%
-  column_spec(4, "0.7in") %>%
-  column_spec(5, "0.7in") %>%
-  column_spec(6, "0.7in") %>%
-  column_spec(7, "0.7in") %>%
-  column_spec(8, "0.7in") 
 
-saveTableau(tab, type = "tab", label = "clusters_composition_sup", 
-            description = "composition sociale des clusters",
-            ponderation = T, 
-            n = nrow(familles),
-            champ = paste0("Menages formés par individus agés de ", age_min, " à ", age_max, " ans."))
+d_acm3$PONDMEN <- poidsACMspe
+tab <- d_acm3 %>%
+  as_survey_design(weights = PONDMEN) %>%
+  select(-PONDMEN, -TDM8) %>%
+  tbl_svysummary(by = "typo", include = any_of(c("typo", names(d_acm3))),
+                 statistic = list(all_categorical() ~ "{p}"),
+                 missing = "always", 
+                 missing_text = "- Manquant ou non-concerné", 
+                 missing_stat = "[{p_miss}]") %>%
+  add_overall(last = T) %>%
+  add_p() %>%
+  modify_header(all_stat_cols() ~ "**{level}**", 
+                label = "**Variable illustrative**")
+tab
 
 
 
-# coordonées des cluster sur les axes ----
+tab <- as_flex_table(tab)
+dataset <- tab$body$dataset
+
+lignes <- which(
+  dataset$label == "- Manquant ou non-concerné" &
+    c(dataset$label[-1] != dataset$label[-nrow(dataset)], TRUE)
+)
+
+tab_ill <- tab %>%
+  italic(
+    i = ~label == "- Manquant ou non-concerné",
+    j = NULL
+  ) %>%
+  hline(
+    i = lignes,
+    border = fp_border(color = "grey60", width = 0.5),
+    part = "body"
+  ) %>%
+  font(fontname = "Garamond", part = "all") |>
+  fontsize(size = 10, part = "all") |>
+  autofit()
+tab_il
 
 
 
+doc <- read_docx() %>%
+  body_set_default_section(
+    prop_section(
+      page_size = page_size(orient = "landscape"))) %>%
+  body_add_par("Tableau 1. Caractéristiques des ménages selon la classe", 
+               style = "heading 2") %>%
+  body_add_flextable(tab_act) %>%
+  body_add_break() %>%
+  body_add_par("Tableau 2. Caractéristiques complémentaires des ménages selon la classe",
+               style = "heading 2") %>%
+  body_add_flextable(tab_ill)
+
+print(doc, target = "Resultats/composition_clusters.docx")
+
+
+
+##############################################################################
+# 12. POSITION DES CLUSTERS SUR LES AXES DE L'ACM ####
+##############################################################################
+
+## 12.1 Moyennes pondérées des coordonnées par cluster ----
 
 d_cah <- as.data.frame(d_cah)
 d_cah$typo <- typo
@@ -733,6 +1115,7 @@ summary(poidsACMspe)
 design <- d_cah %>%
   as_survey_design(weights = pond)
 
+# Moyenne et écart-type pondérés de chaque dimension, par cluster
 tab <- design %>%
   group_by(typo) %>%
   summarise(
@@ -745,6 +1128,7 @@ tab <- design %>%
     )
   )
 
+# Indicateur de pertinence : |moyenne| / écart-type
 tab <- tab %>%
   mutate(
     across(
@@ -754,272 +1138,177 @@ tab <- tab %>%
     )
   )
 
-
-# 
-# tab <- d_cah %>%
-#   as_survey_design(weights = pond) %>%
-#   tbl_svysummary(by = typo, 
-#                  statistic = all_continuous2() ~ "{mean}") %>%
-#   add_p()
-# tab
-
-# les pvalues sont significatives 
+# Les p-values sont significatives
 tab
-tab2 <- tab  %>%
+
+## 12.2 Mise en forme longue (une ligne par cluster x dimension) ----
+
+# Moyennes
+tab2 <- tab %>%
   select("typo", ends_with("_mean"))
-  
-levels(tab2$typo) <- sapply(levels(tab2$typo), function(x){insert_line_breaks(x, 21)})
 
-
-tab3 <- wtd.table(d_cah$typo, weights = d_cah$pond) %>%
-  as.data.frame() %>%
-  bind_cols(as.data.frame(freq(d_cah$typo))[, 1]) %>%
-  rename(n = `...3`)
-
-tab3$Prop <- round((tab3$Freq/sum(tab3$Freq))*100,1)
-
-
-tab2 <-tab2 %>%
+tab2 <- tab2 %>%
   pivot_longer(cols = starts_with("dim")) %>%
   mutate(name = str_replace(name, "dim.", "Dim ") %>% str_remove("_mean"))
 
 tab2$typo
+
+# Erreurs standards
+tab3 <- tab %>%
+  select("typo", ends_with("_mean_se"))
+tab3 <- tab3 %>%
+  pivot_longer(cols = starts_with("dim"),
+               values_to = "se") %>%
+  mutate(name = str_replace(name, "dim.", "Dim ") %>% str_remove("_mean_se"))
+
+tab2
+tab3
+
+tab2 <- left_join(tab2, tab3)
+
+## 12.3 Libellés des dimensions ----
+
+tab2$dimLabel <- paste0(tab2$name,
+                        c(" - Capital économique et propriété immobilière",
+                          " - Capital culturel et scolaire et localisation résidentielle",
+                          " - Division sexuée du travail",
+                          " - Rapport à l'immigration",
+                          " - Rapport à l'emploi",
+                          " - Rapport au secteur public",
+                          " - Genre des positions sociales"))
+
+## 12.4 Libellés des pôles de chaque axe (extrémités négative / positive) ----
+
 tab2_summary <- tab2 %>%
-  group_by(name) %>%
-  summarise(m = min(value), 
+  group_by(dimLabel) %>%
+  summarise(m = min(value),
             M = max(value))
-tab2_summary$eig <- round(acm_spe$eig$rate[1:acmstop], 2) 
-tab2_summary <- tab2_summary %>%
-  mutate(dimLabel = paste0(name, " (", eig, "%)"))
-tab2 <- left_join(tab2, tab2_summary[, c(1,5)])
+tab2_summary$eig <- round(acm_spe$eig$rate[1:acmstop], 2)
+# tab2_summary <- tab2_summary %>%
+#   mutate(dimLabel = paste0(dimLabel, " (", eig, "%)"))
+# tab2 <- left_join(tab2, tab2_summary[, c(1,5)])
 tab2_summary
 
-tab2$dimLabel <- paste0(tab2$dimLabel, 
-                        c(" : Capital économique et propriété immobilière", 
-                          " : Capital culturel et scolaire et localisation résidentielle", 
-                          " : Indépendance professionnelle et salariat intermédiaire", 
-                          " : Classes populaires : Immigration, salariat masculin et organisation domestique", 
-                          " : Précarité économique", 
-                          " : Fractions supérieures : privé vs public", 
-                          " : Qualifications et différenciation sexuée des trajectoires professionnelles"))
+# Pôle positif
+tab2_summary$Mlabel <- c("Patrimoine important /\npropriété du logement",
+                         "Hauts diplômes\nEspaces urbains",
+                         "Mono-activité\nmasculine",
+                         "Ouvriers issus\nde l'immigration",
+                         "Inactivité\net chômage",
+                         "Secteur privé",
+                         "Hommes célibataires\npauvres et jeunes")
 
+# Pôle négatif
+tab2_summary$mlabel <- c("Faibles patrimoines /\nlocation du logement",
+                         "Faibles diplômes\nEspaces ruraux",
+                         "Couples biactifs /\ncélibataires sans\nenfants en emploi",
+                         "Autochtonie",
+                         "En emploi",
+                         "Secteur public",
+                         "Mères célibataires\nen emploi")
 
-tab2_summary$Mlabel <- c("Elevé",
-                         "Elevé",
-                         "Cadres du privés et\nindépendants fortunés",
-                         "Ouvriers issus de l'immigration",
-                         "Secteur privé et indépendants",
-                         "Privé",
-                         "Indépendant-e-s")
+## 12.5 Libellés courts des clusters ----
 
-tab2_summary$mlabel <- c("Capital économique faible",
-                         "Capital culturel faible",
-                         "Professions intérmédiaires du public",
-                         "Petits indépendants pauvres ruraux",
-                         "Cadres du public", 
-                         "Public",
-                         "Salarié-e-s")
-library(ggh4x)
+levels(tab2$typo) <- c(
+  "Cl. pop. précaires (11%) [C5]",
+  "Cl. pop. immigrées urbaines (7%) [C2]",
+  "Cl. pop. périurbaines rurales (23%) [C1]",
+  "Cl. moy. salariées (24%) [C3]",
+  "Cl. moy. urbaines (21%) [C4]",
+  "Cl. sup. (13%) [C6]"
+)
+levels(tab2$typo) <- sapply(levels(tab2$typo), function(x){ insert_line_breaks(x, 21) })
+
+## 12.6 Graphique : une facette par dimension ----
 
 # Limites symétriques autour de 0 pour chaque facette
 lims <- lapply(split(tab2$value, tab2$dimLabel), function(x) {
   m <- max(abs(x), na.rm = TRUE)
   c(-m, m)
 })
+sapply(lims, function(x){ x[1] })
+tab2_summary$m <- sapply(lims, function(x){ x[1] })
+tab2_summary$M <- sapply(lims, function(x){ x[2] })
 
 gg <- ggplot(tab2) +
-  theme_void() +
   aes(x = value, y = 1) +
+  # axe horizontal et origine
   geom_hline(yintercept = 1, col = "grey") +
   annotate("point", x = 0, y = 1, shape = 3, col = "grey", size = 3) +
   annotate("text", x = 0, y = 1, label = "0", vjust = 2, size = 3, col = "grey") +
+  # position des clusters
   geom_point() +
   geom_text_repel(aes(label = typo),
                   size = 3,
-                  direction="x", vjust = -2,
-                  max.overlaps=10000) +
+                  direction = "x",
+                  max.overlaps = Inf,
+                  vjust = -3,
+                  force = 5,
+                  force_pull = 0.01,
+                  box.padding = 0.6,
+                  point.padding = 0.3,
+                  max.time = 5,
+                  max.iter = 100000,
+                  min.segment.length = 0,
+                  segment.color = "grey50"
+  ) +
+  # libellés des pôles (négatif à gauche, positif à droite)
+  geom_label(data = tab2_summary, aes(x = m * 1.4, y = 1, label = mlabel),
+             size = 3, color = "black") +
+  geom_label(data = tab2_summary, aes(x = M * 1.4, y = 1, label = Mlabel),
+             size = 3, color = "black") +
   facet_wrap(dimLabel ~ ., ncol = 1, scales = "free_x") +
   facetted_pos_scales(
     x = lapply(names(lims), function(nm) {
-      scale_x_continuous(limits = lims[[nm]])
+      scale_x_continuous(limits = lims[[nm]] * 1.5)
     })
   ) +
+  theme_tufte() +
   theme(
-    strip.text = element_text(size = 11)
+    strip.text = element_text(size = 11),
+    legend.position = "bottom",
+    axis.title = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank()
   )
-# geom_label(data = tab2_summary, aes(x = m-(0.15*(M-m)), y = 1, label = mlabel), size = 3) +
-# geom_label(data = tab2_summary, aes(x = M+(0.15*(M-m)), y = 1, label = Mlabel), size = 3)
+
 gg
 
 
-saveTableau(gg, type = "plot", label = "culsters_position",
-            description = "positions des cluster sur les différentes dimentions de l'ACM",
-            ponderation = T,
-            n = "?",
-            champ = "adultes (25-70 ans) vivant en ménage ordinaire")
 
 
-# Description statistique des axes ----
+##############################################################################
+# 14. SAUVEGARDE DES RÉSULTATS ET NETTOYAGE ####
+##############################################################################
 
-variances <- as.data.frame(acm_spe$eig$rate[1:15]) %>% 
-  add_column(Axes = factor(paste("Axe", 1:15))) %>%
-  rename(`% de variance` = `acm_spe$eig$rate[1:15]`) %>%
-  mutate(Axes = fct_relevel(Axes, paste("Axe", 1:15)))
-
-# Indic stat modalités actives ----
-
-## Seuil de contribution ----
-
-seuil <- mean(acm_spe$var$contrib)
-#seuil <- 1.5 # j'ai mis un seuil arbitraire plus élevé sinon c'est le bazar
-
-## Frequences ----
-
-frequences <- as.data.frame(unlist(map(d_acm, table))) %>% 
-  mutate(labels_longs = rownames(.)) %>% 
-  rename(n = "unlist(map(d_acm, table))") %>% 
-  separate(labels_longs, c("variables", "modalites"), sep = "\\.") %>%
-  group_by(variables) %>% 
-  mutate(pourcentage = round(100 * n / nrow(d_acm), 1)) %>%
-  ungroup() %>% 
-  select(variables, modalites, n, pourcentage)  # sélectionner les variables dans un ordre plus lisible
-
-#on enlève les lignes qui correspondent aux modalités vides
-frequences <- frequences[-index_modasup, ]
-
-## Coordonnées ----
-
-coordonnees <- as.data.frame(round(acm_spe$var$coord, 2)) %>%
-  rename_all(tolower) %>% 
-  rename_all(~str_replace(., " ", "")) %>% 
-  rename_all(~str_c(., "coord", sep = "_")) %>% 
-  rownames_to_column(var = "modalites") %>%
-  separate(modalites, c("variables", "modalites"), sep = "\\.") 
-
-## Contributions ----
-
-contributions <- as.data.frame(round(acm_spe$var$contrib, 2))  %>% 
-  rename_all(tolower) %>% 
-  rename_all(~str_replace(., " ", "")) %>% 
-  rename_all(~str_c(., "contrib", sep = "_")) %>% # idem sauf qu'ici on obtient "dim1_contrib"
-  rownames_to_column(var = "modalites") %>%
-  separate(modalites, c("variables", "modalites"), sep = "\\.") 
-
-## Cos2 ----
-
-cos2 <- as.data.frame(round(acm_spe$var$cos2, 2)) %>% 
-  rename_all(tolower) %>%
-  rename_all(~str_replace(., " ", "")) %>% 
-  rename_all(~str_c(., "cos2", sep = "_")) %>% # idem avec "cos2" 
-  rownames_to_column(var = "modalites") %>%
-  separate(modalites, c("variables", "modalites"), sep = "\\.") 
-
-## vtest ----
-vtest <- as.data.frame(round(acm_spe$var$v.test, 2)) %>% 
-  rename_all(tolower) %>%
-  rename_all(~str_replace(., " ", "")) %>% 
-  rename_all(~str_c(., "vtest", sep = "_")) %>% # idem avec vtest
-  rownames_to_column(var = "modalites") %>%
-  separate(modalites, c("variables", "modalites"), sep = "\\.") 
-
-## Assemblage ----
-resultats_actives <- frequences %>% 
-  right_join(coordonnees, by = c("variables", "modalites")) %>% 
-  right_join(contributions,  by = c("variables", "modalites")) %>% 
-  right_join(cos2, by = c("variables", "modalites")) %>%  
-  right_join(vtest, by = c("variables", "modalites")) %>% 
-  mutate(type = "Variable active") %>% # ajout d'une colonne contenant la chaîne de caractères "Variable active" (pour pouvoir distinguer plus tard avec les variables supplémentaires)
-  select(type, variables, modalites, n, pourcentage,
-         contains(paste0("dim.", 1:8, "_")))
-
-
-
-
-
-# Tableau des contrib #########################################################
-
-sum(variances$`% de variance`[1:acmstop])
-
-tabcontrib <- lapply(1:acmstop, function(dim){
-  names(resultats_actives)
-  # On selectionne les bonnes lignes et colones 
-  tab <- resultats_actives %>%
-    select(c("variables", "modalites", "n", "pourcentage", 
-             paste0("dim.", dim, "_contrib"), 
-             paste0("dim.", dim, "_coord"))) %>%
-    rename(contib = paste0("dim.", dim, "_contrib"), 
-           coord = paste0("dim.", dim, "_coord")) %>%
-    mutate(variables = str_remove(variables, "n_")) %>%
-    separate(col = "variables", 
-             into = c("Variable", "Echelle"), 
-             sep = "_") %>%
-    mutate(Echelle = case_when(
-      is.na(Echelle) ~ "Menage", 
-      Echelle == "H" ~ "Homme", 
-      Echelle == "F" ~ "Femme"))
-  
-  # Modalités contribuant le plus 
-  m <- mean(tab$contib)
-  tab <- tab %>%
-    filter(contib > m) %>%
-    arrange(desc(coord))
-  
-  
-  # Mise en forme 
-  tableau_titre <- paste0(
-    "Axe ", dim, " (", round(variances$`% de variance`[dim], 2),
-    "\\%) : Modalités contribuant plus que la moyenne ",
-    " (n=", nrow(tab), ")")
-  tab <- tab %>%
-    kbl(digits = 1, booktabs = T, longtable = TRUE,
-        caption = tableau_titre, 
-        format = "latex",
-        col.names = c("Variable", "Echelle", "Modalite", "n", "%", "contrib", "coord")) %>%
-    kable_styling(
-      #full_width = T,
-      font_size = 7,
-      latex_options = c("hold_position", "scale_down", "repeat_header")) %>%
-    # add_header_above(c(" " = 3, 
-    #                    "Coordonées" = 8, 
-    #                    "Contribution" = 8), bold = TRUE) %>%
-    footnote(general = paste0(c("Source :", infosBDF$nom, ", ", infosBDF$vague), collapse = ""), 
-             escape = F)
-  
-  return(tab)
-}
-)
-
-tabcontrib[[2]]
-
-saveTableau(tabcontrib, type = "tabs", 
-            label = "contribmoda", 
-            description = "contributions aux 7 axes de l'ACM", 
-            champ = "variables actives", 
-            n = "ca dépend", ponderation = T)
-
-
-
-# on ajoute la typo sur les données familles 
+## 14.1 Ajout de la typologie aux données ménages ----
 
 familles$n_FractionClasse <- typo %>% as.factor()
 freq(familles$n_FractionClasse)
 
+## 14.2 Sauvegardes ----
 
-
+# Ménages du champ, avec la typologie
 saveRDS(familles, "Data_output/data_recode/menages_ageminmax.Rds")
 
-saveRDS(familles %>% 
-          select(IDENT_MEN, n_FractionClasse), 
+# Table de correspondance ménage -> fraction de classe
+saveRDS(familles %>%
+          select(IDENT_MEN, n_FractionClasse),
         "Data_output/data_recode/IDENT_MEN_FractionClasse.Rds")
 
+# Individus appartenant aux ménages du champ, avec la typologie et le niveau de vie
 indiv_in_menagesAge <- readRDS("Data_output/data_recode/indiv.Rds") %>%
   filter(IDENT_MEN %in% familles$IDENT_MEN) %>%
   left_join(familles %>%
               select(IDENT_MEN, n_FractionClasse, NIVIE))
 
-saveRDS(indiv_in_menagesAge, 
+saveRDS(indiv_in_menagesAge,
         "Data_output/data_recode/indiv_in_menagesAge.Rds")
 
-# du ménage 
-rm(acm_spe, acm_sup, arbre, contributions, coordonnees, cos2, d_acm, d_acm_sup, d_acm2, d_cah, dend, familles, frequences, gg, infosBDF, resultats_actives, tab, tab2, tab2_summary, tabcontrib, variances, vtest, index_modasup, inertie, liste_moda, md, poidsACMspe, seuil, typo)
+## 14.3 Nettoyage de l'environnement ----
 
+# (objets du ménage)
+rm(acm_spe, acm_sup, arbre, contributions, coordonnees, cos2, d_acm, d_acm_sup,
+   d_acm2, d_cah, dend, familles, frequences, gg, infosBDF, resultats_actives,
+   tab, tab2, tab2_summary, tabcontrib, variances, vtest, index_modasup,
+   inertie, liste_moda, md, poidsACMspe, seuil, typo)
