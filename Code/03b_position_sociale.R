@@ -1081,7 +1081,7 @@ tab_ill <- tab %>%
   font(fontname = "Garamond", part = "all") |>
   fontsize(size = 10, part = "all") |>
   autofit()
-tab_il
+tab_ill
 
 
 

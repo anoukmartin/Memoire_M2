@@ -735,20 +735,44 @@ rec_TYPOLOG <- function(data, Var = "TYPOLOG", NewVar = FALSE) {
   data[, "temp"] <- data[, Var]
   data$temp
   data <- data %>%
-    mutate(temp = case_when(
-      TYPOLOG == "1" ~ "Toute l'année ou presque", 
-      TYPOLOG == "2" ~ "Plutôt les week-ends ou les vacances", 
-      TYPOLOG == "3" ~ "Plutôt en semaine", 
-      TYPOLOG == "4" ~ "Quelques mois dans l'année",
-      TYPOLOG == "5" ~ "Plus rarement"))
+    mutate(temp = fct_collapse(
+      temp,
+      NULL = c("", "8", "9"),
+      "Toute l'année ou presque" = "1", 
+      "Plutôt les week-ends ou les vacances" = "2",
+      "Plutôt en semaine" = "3",
+      "Quelques mois dans l'année" = "4",
+      "Plus rarement" = "5"))
   if(isFALSE(NewVar)){
-    data$TYPOLOG <- data$temp 
+    data[, Var] <- data[, "temp"]
     data$temp <- NULL
   } else { 
     names(data)[names(data) == "temp"] <- NewVar
   }
   return(data)
 }
+
+rec_IDOLOG <- function(data, Var = "IDOLOG", NewVar = FALSE) {
+  data$temp <- NULL
+  data[, "temp"] <- data[, Var]
+  data$temp
+  data <- data %>%
+    mutate(temp = fct_collapse(
+      temp,
+      NULL = c("", "8", "9"),
+      "Occupation occasionelle" = "1", 
+      "Occupation faible" = "2",
+      "Occupation forte" = "3",
+      "Occupation permanante" = "4"))
+  if(isFALSE(NewVar)){
+    data[, Var] <- data[, "temp"]
+    data$temp <- NULL
+  } else { 
+    names(data)[names(data) == "temp"] <- NewVar
+  }
+  return(data)
+}
+
 
 
 revalo_M2011 <- function(data, Var = "NIVIE", NewVar = paste0(Var, "_revalo"), 

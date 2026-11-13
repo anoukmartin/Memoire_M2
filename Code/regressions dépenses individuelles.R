@@ -39,12 +39,25 @@ freq.na(indiv$MCOIFFUR_D)
 
 # Revenus du ménage
 menages <- readRDS("Data_output/data_recode/menages_ageminmax.Rds")
-
+indiv$NENF
 indiv <- indiv |>
   left_join(
     menages |>
-      select(IDENT_MEN, REVTOT, REVDISP, COEFFUC, NENFANTS_MENAGE = NENFANTS)
+      select(IDENT_MEN, REVTOT, REVDISP, COEFFUC, NENFANTS_MENAGE = NENFANTS, 
+             NENFANTS_OLP_MENAGE = NENFANTS_OLP)
   )
+
+depenses_vetements_menages <- indiv %>%
+  mutate(MVETEMENTS_D = if_else(is.na(MVETEMENTS_D), 0, MVETEMENTS_D)) %>%
+  group_by(IDENT_MEN) %>% 
+  summarise(MVETEMENTS_D_MENAGE = sum(MVETEMENTS_D))
+
+indiv <- indiv %>% left_join(depenses_vetements_menages)
+indiv <- indiv %>%
+  mutate(PART_VETEMENTS = (MVETEMENTS_D/MVETEMENTS_D_MENAGE)*100)
+summary(indiv$PART_VETEMENTS)
+
+
 
 ################################################################################
 # DEPENSES DES ENFANTS #########################################################
@@ -53,7 +66,7 @@ indiv <- indiv |>
 ################################################################################.
 # 2. Sélection de la population étudiée ----
 ################################################################################.
-
+library(fixest)
 # Restriction aux enfants
 enfants <- indiv |>
   filter(ENFANT == "1")
@@ -118,7 +131,7 @@ data <- enfants |>
   mutate(
     
     n_FractionClasse =
-      fct_relevel(n_FractionClasse, "'Petits-moyens' [C3]"),
+      fct_relevel(n_FractionClasse, "Classes moyennes salariées : biactives et propriétaires (24%) [C3]"),
     
     TDM8_SEXE =
       fct_relevel(
@@ -398,16 +411,32 @@ modele <- lm(
     POSITION_FRATERIE +
     SEXE + RANG_ENFANT_SEXE +
     AGE_categories +
-    TYPOLOG +
-    MOCO_DET + 
+    IDOLOG + MOCO_DET + 
     ANNEE_BDF + 
     VAG:ANNEE_BDF,
   
   weights = PONDIND,
-  #cluster = IDENT_MEN,
+  cluster = IDENT_MEN,
   data = data
 )
 
+
+modele <- lm(
+  PART_VETEMENTS ~
+    NIVIE + n_FractionClasse +
+    NENFANTS_OLP_MENAGE + 
+    NENFANTS_OLI_MENAGE + 
+    POSITION_FRATERIE +
+    SEXE + RANG_ENFANT_SEXE +
+    AGE_categories +
+    TYPOLOG + IDOLOG + MOCO_DET_SEXE + 
+    ANNEE_BDF + 
+    VAG:ANNEE_BDF,
+  
+  weights = PONDIND,
+  cluster = IDENT_MEN,
+  data = data
+)
 
 
 
@@ -422,7 +451,7 @@ reg <- tbl_regression(modele, conf.int = F)|>
   fontsize(size = 10, part = "all") |>
   autofit()
 reg
-
+freq(data$DOLOG)
 
 doc <- doc |>
   body_add_break() |>
@@ -514,6 +543,7 @@ modele <- feols(
     AGE_categories +
     POSITION_FRATERIE +
     RANG_ENFANT_SEXE +
+    DOLOG +
     TYPOLOG + 
     MOCO_DET |  
     

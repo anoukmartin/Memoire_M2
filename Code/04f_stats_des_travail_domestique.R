@@ -324,6 +324,38 @@ for (var in travail_domestique) {
     )
 }
 
+### Test avec miss mda ####
+
+library(missMDA)
+library(dplyr)
+
+
+
+# # Préparer le tableau mixte
+# dep_famd <- dep_ind |>
+#   mutate(
+#     across(all_of(travail_domestique), as.factor),
+#     across(
+#       all_of(vars_nb),
+#       ~ as.numeric(as.character(.x))
+#     )
+#   )
+# 
+# # Imputation
+# res_famd <- imputeFAMD(
+#   dep_famd |>
+#     select(all_of(travail_domestique), all_of(vars_nb)),
+#   ncp = 2,
+#   method = "Regularized"
+# )
+# 
+# dep_famd_imputed <- res_famd$completeObs
+
+
+
+
+
+
 summary(dep_ind$NBCOURSES)
 summary(dep_ind$NBCHANGEENFANT)
 
@@ -386,6 +418,9 @@ for (var in travail_domestique) {
       )
     
 }
+
+freq(familles$`Cuisine du quotidien_couple_n`)
+freq(familles$`Cuisine du quotidien_couple`)
 
 
 familles <- familles %>%
@@ -560,17 +595,55 @@ ggplot(plot_data %>%
   theme(legend.position = "bottom")
 
 freq(familles$TAF)
-famillesrecomp$Vaisselle_couple_n
+
+### Fémininsation dépenses et courses ####
+prop(table(familles$Courses_couple_n, familles$SEXEREP))
+
+familles <- familles |>
+  mutate(
+    ARRANGEMENT_COURSES_DEPENSES = case_when(
+      Courses_couple == "féminine" & SEXEREP == 2 ~ "Féminisation courses et dépenses",
+      Courses_couple == "féminine" & SEXEREP == 1 ~ "Courses féminines / dépenses masculines",
+      Courses_couple == "masculine" & SEXEREP == 1 ~ "Masculinisation courses et dépenses",
+      Courses_couple == "masculine" & SEXEREP == 2 ~ "Courses masculines / dépenses féminines",
+      Courses_couple == "identique" & SEXEREP == 2 ~ "Courses partagées / dépenses féminines",
+      Courses_couple == "identique" & SEXEREP == 1 ~ "Courses partagées / dépenses masculines",
+      
+      TRUE ~ NA_character_
+    )
+  )
+
+familles |>
+  as_survey_design(weights = PONDMEN) |>
+  mutate(TDM8_SEXE = droplevels(TDM8_SEXE)) %>%
+  tbl_svysummary(
+    by = TDM8_SEXE,
+    include = c(ARRANGEMENT_COURSES_DEPENSES, TDM8_SEXE),
+    statistic = all_continuous2() ~ "{mean} ({sd})",
+    digits = all_continuous2() ~ 1,
+    missing = "no"
+  ) %>%
+  add_overall(last = T)
+
+
+
+
+
 ## Familles reecomp ACM travail domestique 
 famillesrecomp <- familles %>%
   filter(str_detect(TAF, "Famille recomposée"))
-
-d_acm <- famillesrecomp %>% 
+familles$COUPL
+d_acm <- familles %>% 
   #rename(DNIVIE = "DNIVIE2") %>%
   select(
     ends_with("couple_n"), 
     "SEXEREP")  %>%
-  mutate_all(factor)
+  mutate(SEXEREP = case_when(
+    SEXEREP == 1 ~ -3, 
+    SEXEREP == 2 ~ 3
+  ))
+
+
 names(d_acm)
 
 
@@ -578,8 +651,8 @@ lapply(d_acm, freq)
 
 # Vaiables supplémentaires 
 
-d_acm_sup <- famillesrecomp %>%
-  select(n_RevenusContribF_cut,
+d_acm_sup <- familles %>%
+  select(n_RevenusContribF_cut, NIVIEcut, n_FractionClasse,
          NENFANTS, TYPMEN, TDM8, TDM8_SEXE, TAF) %>%
   mutate(TDM8 = as.factor(TDM8), 
          TDM8_SEXE = as.factor(TDM8_SEXE))
@@ -587,12 +660,100 @@ d_acm_sup <- famillesrecomp %>%
 lapply(d_acm_sup, class)
 
 # On met la variable de poids à l'echelle 
-summary(famillesrecomp$PONDMEN)
-d_acm$poids <- famillesrecomp$PONDMEN/mean(famillesrecomp$PONDMEN)
+summary(familles$PONDMEN)
+d_acm$poids <- familles$PONDMEN/mean(familles$PONDMEN)
 
 poidsACMspe <- d_acm$poids
 
 d_acm <- d_acm %>% select(-poids)
+
+
+
+# PCA 
+
+library(FactoMineR)
+require(missMDA)
+
+nb <- estim_ncpPCA(d_acm,ncp.min=0,ncp.max=5,method.cv="Kfold",nbsim=50)
+d_acm_imputed <- imputePCA(d_acm, ncp=nb$ncp)
+
+d_acp <- cbind(
+  d_acm_imputed$completeObs,
+  d_acm_sup
+)
+
+res.pca <- PCA(
+  d_acp,
+  scale.unit = TRUE,
+  row.w = poidsACMspe,
+  quali.sup = (ncol(d_acm_imputed$completeObs) + 1):ncol(d_acp),
+  graph = FALSE
+)
+explor(res.pca)
+
+# Inertie cumulée
+eig <- res.pca$eig
+cumsum(eig[, 2]) 
+
+# Nombre d'axes à conserver
+ncp <- which(cumsum(eig[, 2]) >= 80)[1]
+ncp <- 5
+# Coordonnées individuelles
+coord <- res.pca$ind$coord[, 1:ncp]
+
+res.cah <- HCPC(
+  res.pca,
+  nb.clust = -1,
+  consol = TRUE,
+  graph = TRUE
+)
+
+data_cah <- d_acp |>
+  mutate(
+    CLASSE_CAH = factor(res.cah$data.clust$clust)
+  )
+
+data_cah$poidsACMspe <- poidsACMspe
+data_cah |>
+  as_survey_design(weights = poidsACMspe) |>
+  tbl_svysummary(
+    by = CLASSE_CAH,
+    statistic = all_continuous2() ~ "{mean} ({sd})",
+    digits = all_continuous2() ~ 1,
+    missing = "no"
+  ) %>%
+  add_overall(last = T)
+
+data_cah$CLASSE_CAH_rec <- data_cah$CLASSE_CAH |>
+  fct_recode(
+    "Ensemble partagé" = "1",
+    "Taches masculines, féminines, et partagées" = "2",
+    "Travail domestique féminin, gestion de l'argent masculine" = "3",
+    "Travail domestique et gestion de l'argent féminine" = "4"
+  )
+
+
+
+
+data_cah |>
+  as_survey_design(weights = poidsACMspe) |>
+  mutate(TDM8_SEXE = droplevels(TDM8_SEXE)) %>%
+  tbl_svysummary(
+    by = TDM8_SEXE,
+    include = c(CLASSE_CAH_rec, TDM8_SEXE),
+    statistic = all_continuous2() ~ "{mean} ({sd})",
+    digits = all_continuous2() ~ 1,
+    missing = "no"
+  ) %>%
+  add_overall(last = T)
+
+acp_spe <- PCA(
+  d_acm,
+  scale.unit = TRUE,
+  row.w = poidsACMspe,
+  graph = FALSE
+)
+
 
 
 d_acm <- d_acm %>% 
@@ -615,12 +776,13 @@ freq(familles$SITUA_F)
 # Réalisation de l'ACM spé ----
 
 acm_spe <- speMCA(as.data.frame(d_acm), 
-                  excl = index_modasup,
+                  #excl = index_modasup,
                   row.w = poidsACMspe)
 
-acm_spe <- PCA(as.data.frame(d_acm), 
-               excl = index_modasup,
-               row.w = poidsACMspe)
+acm_spe$supv <- speMCA_varsup(acm_spe, as.data.frame(d_acm_sup))
+
+explor(acm_spe)
+
 library(explor)
 explor(acm_spe)
 

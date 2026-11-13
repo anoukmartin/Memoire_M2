@@ -5,6 +5,60 @@ indiv <- readRDS("Data_output/data_recode/indiv_in_menagesAge.Rds")
 
 conso <- readRDS("Data_output/conso.Rds")
 
+
+## Cohabitations des adultes
+adultes <- indiv %>%
+  filter(ENFANT == "2") %>%
+  left_join(familles %>% select(IDENT_MEN, TYPMEN5)) %>%
+  mutate(NENFANTS_PROPRES_HORSDOM = NENFANTS_HORSDOM - NENFANTS_COMMUNS_HORSDOM) 
+
+datatab <- adultes %>%
+  mutate(across(starts_with("NENFANT"), ~ .x > 0))
+
+
+tab <- datatab %>%
+  as_survey_design(weights = PONDIND) %>%
+  tbl_svysummary(
+    by = COUPLE,
+    include = c(COUPLE, NENFANTS, NENFANTS_OLI, NENFANTS_HORSDOM, 
+                NENFANTS_PROPRES_OLI, NENFANTS_COMMUNS_OLI,
+                NENFANTS_PROPRES_HORSDOM,
+                NENFANTS_COMMUNS_HORSDOM, 
+                NENFANTS_OLP),
+                
+    percent = "column",
+    statistic = all_categorical() ~ "{n} ({p} %)",
+    missing = "ifany"
+  )
+
+tab
+
+tab <- adultes %>%
+  as_survey_design(weights = PONDIND) %>%
+  tbl_svysummary(
+    by = TDM8_SEXE,
+    include = COUPLE,
+    percent = "column",
+    statistic = all_categorical() ~ "{n} ({p} %)",
+    missing = "ifany"
+  )
+
+tab
+
+
+tab <- adultes %>%
+  as_survey_design(weights = PONDIND) %>%
+  tbl_svysummary(
+    by = MOCO_DET_SEXE,
+    include = IDOLOG,
+    percent = "column",
+    statistic = all_categorical() ~ "{n_unweighted} ({p} %)",
+    missing = "ifany"
+  )
+
+tab
+
+
 enfants <- indiv %>%
   filter(ENFANT == "1") %>%
   mutate(
@@ -71,18 +125,21 @@ data_plot$TDM8_SEXE <- data_plot$TDM8_SEXE |>
     "Couple sans enfant du couple, et avec au moins un enfant de la mère"
   )
 
+data_plot$MOCO_DET <- data_plot$MOCO_DET %>%
+  str_remove("dans une famille recomposée") %>%
+  str_remove("de la famille recomposée") %>%
+  as.factor()
+
 
 
 
 
 levels(data_plot$TAF) <- sapply(levels(data_plot$TAF), function(x){insert_line_breaks(x, 15)})
 levels(data_plot$MOCO_DET_SEXE) <- sapply(levels(data_plot$MOCO_DET_SEXE), function(x){insert_line_breaks(x, 20)})
-levels(data_plot$TDM8_SEXE) <- sapply(levels(data_plot$TDM8_SEXE), function(x){insert_line_breaks(x, 35)})
-levels(data_plot$MOCO_DET) <- sapply(levels(data_plot$MOCO_DET), function(x){insert_line_breaks(x, 25)})
+levels(data_plot$TDM8_SEXE) <- sapply(levels(data_plot$TDM8_SEXE), function(x){insert_line_breaks(x, 25)})
+levels(data_plot$MOCO_DET) <- sapply(levels(data_plot$MOCO_DET), function(x){insert_line_breaks(x, 15)})
 
 ## Reordering data_plot$TAF
-
-
 
 enfants$SEXE_PARENT
 
@@ -109,6 +166,46 @@ ggplot(
   theme_tufte()+
   theme(legend.position = "bottom", legend.box = "horizontal", legend.title = element_blank())
   
+
+
+library(ggpattern)
+
+ggplot(data_plot) +
+  aes(
+    x = MOCO_DET,
+    fill = TDM8_SEXE,
+    weight = PONDIND, 
+    by = MOCO_DET, 
+    label = scales::percent(after_stat(prop), accuracy = 1)
+  ) +
+  geom_bar_pattern(
+    aes(pattern = TDM8_SEXE),
+    position = "fill",
+    colour = "grey10",
+    pattern_colour = "white",
+    pattern_fill = "white", 
+    pattern_density = 0.05
+  ) +
+  geom_text(
+    stat = "prop", 
+    position = position_fill(.5)
+  ) +
+  labs(
+    #title = titre,
+    x = NULL,
+    y = "Pourcentage",
+  ) +
+  scale_pattern_manual(
+    values = c("none", "stripe", "none", "stripe","none", "stripe")
+  ) +
+  scale_fill_manual(values = c("grey30", "grey30", "grey50", "grey50", "grey70", "grey70")) +
+  scale_y_continuous(labels = scales::percent) +
+  coord_flip() +
+  theme_tufte() +
+  theme(legend.position = "bottom", legend.box = "horizontal", legend.title = element_blank())
+
+
+
 
 
 data_plot  %>%

@@ -76,6 +76,8 @@ indiv_socdem <- indiv %>%
   rec_REVENUS(Var = "n_REVENUS_indiv", "n_REVENUS_indiv_cut") %>%
   rec_PATRIMOINE(Var = "n_PATRIMOINE_indiv", "n_PATRIMOINE_indiv_cut") %>%
   rec_NAIS7() %>%
+  rec_TYPOLOG() %>%
+  rec_IDOLOG() %>%
   rec_ETAMATRI() %>%
   mutate(IMMIGR = case_when(
     NATIO7 != "Française de naissance" & !(NAIS7 %in% c("France métropolitaine", "DOM-TOM")) ~ "Immigré(e)", 
@@ -88,6 +90,8 @@ indiv_socdem
 freq(indiv_socdem$IMMIGR)
 freq(indiv_socdem$SITUA)
 table(indiv_socdem$SITUA, indiv_socdem$TYPEMPLOI)
+freq(indiv_socdem$IDOLOG)
+table(indiv_socdem$IDOLOG, indiv_socdem$ENFANT)
 
 # Tris a plat 
 hist(indiv$AGE)
@@ -139,13 +143,71 @@ variables_socdem <- c(
   "n_PATRIMOINE_indiv_cut",
   "NAIS7",
   "NATIO7",
-  "IMMIGR"
+  "IMMIGR", 
+  "TYPOLOG", 
+  "DOLOG", 
+  "IDOLOG",
+  "IPROPLOC"
 )
 
+# Enfants vivat majoritairement dans le ménage vs par intermitance ####
+# On va séparer les personnes qui ont une occupation inetrmitente du logement (OLI)
 
-##############################
+EnfantsOLI <- indiv_socdem  %>%
+  filter(ENFANT == "1" & DOLOG < 50)
+freq(EnfantsOLI$IDOLOG)
+freq(EnfantsOLI$TYPOLOG)
+summary(EnfantsOLI$DOLOG)
+nrow(EnfantsOLI) # 658 enfants
+freq(EnfantsOLI$PER1E)
+freq(EnfantsOLI$MER1E)
+table(EnfantsOLI$PER1E, EnfantsOLI$MER1E)
+
+AdultesOLI <- indiv_socdem  %>%
+  filter(ENFANT == "2" & DOLOG < 50)
+freq(AdultesOLI$IDOLOG)
+freq(AdultesOLI$TYPOLOG)
+summary(AdultesOLI$DOLOG)
+nrow(AdultesOLI) # 136 adultes
+freq(AdultesOLI$COUPLE) # Parmis eux, 100 se déclarent en couple cohabitant
+# On va conserver les adultes dans la table de base (a priori, décohabitation qui peut etre lié à des raisons pro, mais qui ne remet pas nécéssairement en cause l'existance d'économie domestique a cette échelle là)
+
+# Donc dans la table de base, on ne que les enfants qui sont la au moin la moitiée du temps
+
+indiv_socdem_OLP <- indiv_socdem %>%
+  filter(ENFANT == "2" | (ENFANT == "1" & DOLOG >= 50))
+table(indiv_socdem_OLP$TYPOLOG, indiv_socdem_OLP$ENFANT)
+table(indiv_socdem_OLP$IDOLOG, indiv_socdem_OLP$ENFANT)
+
+# On va ajouter ces infos sur la table ménage 
+
+menages <- readRDS("Data_output/menages.Rds")
+
+n_EnfantsOLI <- EnfantsOLI %>%
+  group_by(IDENT_MEN) %>%
+  summarise(NENFANTS_OLI = n())
+
+n_EnfantsOLP <- indiv %>%
+  filter((ENFANT == "1" & DOLOG >= 50))%>%
+  group_by(IDENT_MEN) %>%
+  summarise(NENFANTS_OLP = n())
+
+menages <- menages %>%
+  left_join(n_EnfantsOLP) %>%
+  left_join(n_EnfantsOLI) %>%
+  mutate(
+    across(
+      c(NENFANTS_OLP, NENFANTS_OLI),
+      ~ replace_na(.x, 0)
+    )
+  )
+
+anomalies <- menages[menages$NENFANTS_OLP + menages$NENFANTS_OLI != menages$NENFANTS, ]
+# Aucune anomalie 
+
+##############################.
 # 1. Passage du TCM en format long
-##############################
+##############################.
 
 # Chaque individu devient une ligne par relation avec un autre membre du ménage
 liens_long <- indiv_socdem %>%
@@ -196,8 +258,20 @@ liens_long <- indiv_socdem %>%
     )
   )
 
-head(liens_long, 15)
+## Enfant vivant majoritairement dans le ménage vs par intermintance ####
+# On distingue les liens entre les habitant permanants (ou majoritairement du logement) et les liens avec les les enfants OLI
+liens_long_enfoli <- liens_long %>%
+  mutate(IDENT_IND_XX = str_glue("{IDENT_MEN}0{NOI_XX}")) %>%
+  filter(IDENT_IND %in% EnfantsOLI$IDENT_IND | IDENT_IND_XX %in% EnfantsOLI$IDENT_IND)
+liens_long$IDENT_IND
+liens_long_olp <- anti_join(liens_long, liens_long_enfoli)
 
+liens_long_enfoli$IDENT_IND
+head(liens_long_olp, 15)
+
+# On vérifie quelle genre de relation on a pour les enfants OLI
+freq(liens_long_enfoli$LIEN_LIB) # Ok c'est cohérent = quasi que des relation de filiation, adelphie, pas d'alliance et quelques lien "indeterminé ou amicaux"
+freq(liens_long_olp$LIEN_LIB)
 
 
 ### Enfants hors domicile ####################################
@@ -228,18 +302,19 @@ head(liens_long_hd, 15)
 
 
 
-###############################################################
+
+###############################################################.
 # 1. TABLES DE RELATIONS DE BASE
-###############################################################
+###############################################################.
 
 
-#--------------------------------------------------------------
+#--------------------------------------------------------------.
 # Couples
 #
 # NOI est en couple avec NOI_XX
-#--------------------------------------------------------------
+#--------------------------------------------------------------.
 
-couples <- liens_long %>%
+couples <- liens_long_olp %>%
   filter(LIEN == "01") %>%
   select(
     IDENT_MEN,
@@ -279,17 +354,18 @@ table(couples$IMMIGR, couples$IMMIGR_CONJOINT)
 
 anomalies <- couples %>%
   filter(is.na(COUPLE_SEXE))
+anomalies
 anomalies <- indiv %>%
   filter(IDENT_MEN %in% anomalies$IDENT_MEN)
 # 17 individus dont la ligne du conjoint est manquante dans la table individu. 
 
-#--------------------------------------------------------------
+#--------------------------------------------------------------.
 # Parents
 #
 # NOI est enfant de NOI_XX
-#--------------------------------------------------------------
+#--------------------------------------------------------------.
 
-parents <- liens_long %>%
+parents <- liens_long_olp %>%
   filter(LIEN == "02") %>%
   select(
     IDENT_MEN,
@@ -302,13 +378,26 @@ parents <- liens_long %>%
 
 str(parents)
 
-#--------------------------------------------------------------
+parents_enfOLI <- liens_long_enfoli %>%
+  filter(LIEN == "02") %>%
+  select(
+    IDENT_MEN,
+    ENFANT = NOI,
+    SEXE_ENFANT = SEXE,
+    PARENT = NOI_XX
+  ) %>%
+  left_join(indiv %>%
+              select(IDENT_MEN, PARENT = NOI, SEXE_PARENT = SEXE))
+
+str(parents_enfOLI)
+
+#--------------------------------------------------------------.
 # Enfants
 #
 # NOI est parent de NOI_XX
-#--------------------------------------------------------------
+#--------------------------------------------------------------.
 
-enfants <- liens_long %>%
+enfants <- liens_long_olp %>%
   filter(LIEN == "03") %>%
   select(
     IDENT_MEN,
@@ -321,14 +410,31 @@ enfants <- liens_long %>%
 
 str(enfants)
 
-#--------------------------------------------------------------
+
+## Enfants OLI ####
+
+enfants_oli <- liens_long_enfoli %>%
+  filter(LIEN == "03") %>%
+  select(
+    IDENT_MEN,
+    PARENT = NOI,
+    SEXE_PARENT = SEXE,
+    ENFANT = NOI_XX
+  ) %>%
+  left_join(indiv %>% 
+              select(IDENT_MEN, ENFANT = NOI, AGE_ENFANT = AGE))
+
+str(enfants_oli)
+
+
+#--------------------------------------------------------------.
 # Frère-soeur
 #
 # NOI est frere/soeur de NOI_XX
-#--------------------------------------------------------------
+#--------------------------------------------------------------.
 
 
-freres_soeurs <- liens_long %>%
+freres_soeurs <- liens_long_olp %>%
   filter(LIEN == "10") %>%
   select(
     IDENT_MEN,
@@ -338,14 +444,27 @@ freres_soeurs <- liens_long %>%
 
 str(freres_soeurs)
 
-###############################################################
+
+## Freres et soeurs OLI ####
+
+freres_soeurs_oli <- liens_long_enfoli %>%
+  filter(LIEN == "10") %>%
+  select(
+    IDENT_MEN,
+    NOI = NOI,
+    FRERE_SOEUR = NOI_XX
+  )
+
+str(freres_soeurs_oli)
+
+###############################################################.
 # 2. VARIABLES INDIVIDUELLES DE BASE
-###############################################################
+###############################################################.
 
 
-#--------------------------------------------------------------
-# Nombre de parents
-#--------------------------------------------------------------
+#--------------------------------------------------------------.
+# Nombre de parents des enfants du ménage
+#--------------------------------------------------------------.
 
 nb_parents <- parents %>%
   
@@ -386,6 +505,50 @@ freq(nb_parents$NPARENTS)
 freq(nb_parents$SEXE_PARENT)
 
 
+#--------------------------------------------------------------.
+# Nombre de parents des enfants OLI
+#--------------------------------------------------------------.
+
+nb_parents_enfoli <- parents_enfOLI %>%
+  
+  group_by(
+    IDENT_MEN,
+    ENFANT
+  ) %>%
+  
+  summarise(
+    NPARENTS_MENAGEOLI = n_distinct(PARENT),
+    SEXE_PARENT_MENAGEOLI = list(SEXE_PARENT),
+    .groups="drop"
+  ) %>%
+  
+  rename(
+    NOI = ENFANT
+  )
+
+nb_parents_enfoli <- nb_parents_enfoli %>%
+  mutate(
+    SEXE_PARENT_MENAGEOLI = map_chr(SEXE_PARENT_MENAGEOLI, \(x) {
+      
+      x <- sort(na.omit(x))
+      
+      case_when(
+        identical(x, c("1", "2")) ~ "Vit avec son père et sa mère",
+        identical(x, "2") ~ "Vit avec sa mère",
+        identical(x, "1") ~ "Vit avec son père",
+        length(x) == 0 ~ "Sexe du/des parents indéterminé",
+        TRUE ~ NA_character_
+      )
+      
+    })
+  )
+
+str(nb_parents_enfoli)
+freq(nb_parents_enfoli$NPARENTS_MENAGEOLI)
+freq(nb_parents_enfoli$SEXE_PARENT_MENAGEOLI)
+
+
+
 # -------------------------------------------------------------.
 # Nombre de parent dans le ménage des enfant hors domicile ----
 # -------------------------------------------------------------.
@@ -402,12 +565,11 @@ nb_parents_menageHD <- liens_long_hd %>%
   )
 
 
-#--------------------------------------------------------------.
-# Nombre d'enfants ----
-#--------------------------------------------------------------.
+#--------------------------------------------------------------..
+# Nombre d'enfants dans le ménage ----
+#--------------------------------------------------------------..
 
 nb_enfants <- enfants %>%
-  
   
   group_by(
     IDENT_MEN,
@@ -428,8 +590,34 @@ nb_enfants <- enfants %>%
 str(nb_enfants)
 freq(nb_enfants$NENFANTS)
 
+#--------------------------------------------------------------..
+# Nombre d'enfants OLI ----
+#--------------------------------------------------------------..
+
+nb_enfants_oli <- enfants_oli %>%
+  
+  group_by(
+    IDENT_MEN,
+    PARENT
+  ) %>%
+  
+  summarise(
+    NENFANTS_OLI = n_distinct(ENFANT),
+    AGE_ENFANTS_OLI_MOYEN = mean(AGE_ENFANT),
+    .groups="drop"
+  ) %>%
+  
+  rename(
+    NOI = PARENT
+  )
+
+
+str(nb_enfants_oli)
+freq(nb_enfants_oli$NENFANTS)
+
+
 # -------------------------------------------------------------.
-# Nombre d'enfant hors domicile ----
+# Nombre d'enfants hors domicile ----
 # -------------------------------------------------------------.
 enfantsHD$ANNEE_BDF
 nb_enfants_horsdom <- liens_long_hd %>%
@@ -457,9 +645,9 @@ freq(nb_enfants_horsdom$NENFANTS_HORSDOM)
 
 
 
-#--------------------------------------------------------------
+#--------------------------------------------------------------.
 # Nombre de conjoints
-#--------------------------------------------------------------
+#--------------------------------------------------------------.
 
 nb_conjoint <- couples %>%
   
@@ -481,9 +669,9 @@ freq(nb_conjoint$NOI_CONJOINT)
 freq(nb_conjoint$SEXE_CONJOINT)
 
 
-#--------------------------------------------------------------
+#--------------------------------------------------------------.
 # Nombre frères-soeurs déclarées
-#--------------------------------------------------------------
+#--------------------------------------------------------------.
 
 nb_freres_soeurs <- freres_soeurs %>%
   
@@ -500,17 +688,33 @@ nb_freres_soeurs <- freres_soeurs %>%
 
 str(nb_freres_soeurs)
 
+## freres et soeurs OLI ---- 
+
+nb_freres_soeurs_oli <- freres_soeurs_oli %>%
+  
+  group_by(
+    IDENT_MEN,
+    NOI
+  ) %>%
+  
+  summarise(
+    N_FRERESSOEURS_OLI_delca = n_distinct(FRERE_SOEUR),
+    .groups="drop"
+  )
 
 
-###############################################################
-# 3. BEAUX-ENFANTS
-###############################################################
+str(nb_freres_soeurs_oli)
+
+###############################################################.
+# 3. BEAUX-ENFANTS, ENFANTS COMMUNS ET ENFANTS PROPRES----
+###############################################################.
 #
 # Enfants du conjoint qui ne sont pas mes enfants
 #
-###############################################################
+###############################################################.
 
-
+## 3.a Enfants et beaux enfants du ménage ----
+# Liste des enfants du conjoint 
 enfants_conjoint <- couples %>%
   
   left_join(
@@ -529,19 +733,21 @@ enfants_conjoint <- couples %>%
   # ) %>%
   filter(!is.na(ENFANT))
 
-enfants_propres <- enfants %>%
+# Enfants de l'individu
+enfants_indiv <- enfants %>%
   select(-SEXE_PARENT) %>%
   rename(
     NOI=PARENT
   ) %>%
   filter(!is.na(ENFANT))
 
-str(enfants_propres)
-freq(enfants_propres$ENFANT)
+str(enfants_indiv)
+freq(enfants_indiv$ENFANT)
 
+# beaux enfants = enfants du conjoint qui ne sont pas les enfants de l'individu
 beaux_enfants <- enfants_conjoint %>%
   anti_join(
-    enfants_propres,
+    enfants_indiv,
     by=c(
       "IDENT_MEN",
       "NOI",
@@ -561,6 +767,8 @@ nb_beaux_enfants <- beaux_enfants %>%
   summarise(
     NBEAUX_ENFANTS =
       n_distinct(ENFANT),
+    AGE_NBEAUX_ENFANTS_MOYEN = 
+      mean(AGE_ENFANT),
     .groups="drop"
   )
 
@@ -572,11 +780,12 @@ freq(nb_beaux_enfants$NBEAUX_ENFANTS)
 
 enfants_communs <- enfants_conjoint %>%
   inner_join(
-    enfants_propres,
+    enfants_indiv,
     by=c(
       "IDENT_MEN",
       "NOI",
-      "ENFANT"
+      "ENFANT", 
+      "AGE_ENFANT"
     ) 
   ) 
 str(enfants_communs)
@@ -592,6 +801,8 @@ nb_enfants_communs <- enfants_communs %>%
   summarise(
     NENFANTS_COMMUNS =
       n_distinct(ENFANT),
+    AGE_ENFANTS_COMMUNS_MOYEN = 
+      mean(AGE_ENFANT),
     .groups="drop"
   )
 
@@ -599,15 +810,185 @@ str(nb_enfants_communs)
 freq(nb_enfants_communs$NENFANTS_COMMUNS)
 
 
+# Enfants propres
+enfants_propres <- enfants_indiv %>%
+  anti_join(
+    enfants_conjoint,
+    by=c(
+      "IDENT_MEN",
+      "NOI",
+      "ENFANT"
+    ) 
+  ) 
+str(enfants_propres)
+freq(enfants_propres$ENFANT)
 
-###############################################################
-# 3b. BEAUX-ENFANTS HORS DOMICILE ####
-###############################################################
+nb_enfants_propres <- enfants_propres %>%
+  group_by(
+    IDENT_MEN,
+    NOI
+  ) %>%
+  
+  summarise(
+    NENFANTS_PROPRES =
+      n_distinct(ENFANT),
+    AGE_ENFANTS_PROPRES_MOYEN = 
+      mean(AGE_ENFANT),
+    .groups="drop"
+  )
+
+str(nb_enfants_propres)
+freq(nb_enfants_propres$NENFANTS_PROPRES)
+
+
+###############################################################.
+# 3b. BEAUX-ENFANTS, ENFANTS COMMUNS ET ENFANTS PROPRES OLI ----
+###############################################################.
+#
+# Enfants du conjoint qui ne sont pas mes enfants
+#
+###############################################################.
+
+
+# Liste des enfants du conjoint 
+enfants_conjoint_oli <- couples %>%
+  
+  left_join(
+    enfants_oli %>%
+      select(-SEXE_PARENT),
+    by=c(
+      "IDENT_MEN",
+      "CONJOINT"="PARENT"
+    )
+  ) %>%
+  
+  # select(
+  #   IDENT_MEN,
+  #   NOI,
+  #   ENFANT
+  # ) %>%
+  filter(!is.na(ENFANT))
+
+# Enfants de l'individu
+enfants_indiv_oli <- enfants_oli %>%
+  select(-SEXE_PARENT) %>%
+  rename(
+    NOI=PARENT
+  ) %>%
+  filter(!is.na(ENFANT))
+
+str(enfants_indiv)
+freq(enfants_indiv$ENFANT)
+
+# beaux enfants = enfants du conjoint qui ne sont pas les enfants de l'individu
+beaux_enfants_oli <- enfants_conjoint_oli %>%
+  anti_join(
+    enfants_indiv_oli,
+    by=c(
+      "IDENT_MEN",
+      "NOI",
+      "ENFANT"
+    ) 
+  ) 
+str(beaux_enfants_oli)
+freq(beaux_enfants_oli$ENFANT)
+freq(beaux_enfants_oli$COUPLE_SEXE)
+
+nb_beaux_enfants_oli <- beaux_enfants_oli %>%
+  group_by(
+    IDENT_MEN,
+    NOI
+  ) %>%
+  
+  summarise(
+    NBEAUX_ENFANTS_OLI =
+      n_distinct(ENFANT),
+    AGE_NBEAUX_ENFANTS_OLI_MOYEN = 
+      mean(AGE_ENFANT),
+    .groups="drop"
+  )
+
+str(nb_beaux_enfants_oli)
+freq(nb_beaux_enfants_oli$NBEAUX_ENFANTS_OLI)
+
+
+## Enfants communs au couple
+
+enfants_communs_oli <- enfants_conjoint_oli %>%
+  inner_join(
+    enfants_indiv_oli,
+    by=c(
+      "IDENT_MEN",
+      "NOI",
+      "ENFANT", 
+      "AGE_ENFANT"
+    ) 
+  ) 
+str(enfants_communs_oli)
+freq(enfants_communs_oli$ENFANT)
+freq(enfants_communs_oli$COUPLE_SEXE)
+
+nb_enfants_communs_oli <- enfants_communs_oli %>%
+  group_by(
+    IDENT_MEN,
+    NOI
+  ) %>%
+  
+  summarise(
+    NENFANTS_COMMUNS_OLI =
+      n_distinct(ENFANT),
+    AGE_ENFANTS_COMMUNS_OLI_MOYEN = 
+      mean(AGE_ENFANT),
+    .groups="drop"
+  )
+
+str(nb_enfants_communs)
+freq(nb_enfants_communs$NENFANTS_COMMUNS)
+
+
+# Enfants propres
+enfants_propres_oli <- enfants_indiv_oli %>%
+  anti_join(
+    enfants_conjoint_oli,
+    by=c(
+      "IDENT_MEN",
+      "NOI",
+      "ENFANT"
+    ) 
+  ) 
+str(enfants_propres)
+freq(enfants_propres$ENFANT)
+
+nb_enfants_propres_oli <- enfants_propres_oli %>%
+  group_by(
+    IDENT_MEN,
+    NOI
+  ) %>%
+  
+  summarise(
+    NENFANTS_PROPRES_OLI =
+      n_distinct(ENFANT),
+    AGE_ENFANTS_PROPRES_OLI_MOYEN = 
+      mean(AGE_ENFANT),
+    .groups="drop"
+  )
+
+str(nb_enfants_propres_oli)
+freq(nb_enfants_propres_oli$NENFANTS_PROPRES_OLI)
+
+
+
+
+
+
+
+###############################################################..
+# 3c. BEAUX-ENFANTS, ENFANTS COMMUNS ET ENFANTS PROPRES HORS DOMICILE ####
+###############################################################.
 #
 # Enfants du conjoint vivant hors domicile qui ne sont pas mes enfants
 #
-###############################################################
-
+###############################################################.
 
 enfantsHD_conjoint <- couples %>%
   
@@ -621,19 +1002,21 @@ enfantsHD_conjoint <- couples %>%
   ) %>%
   filter(!is.na(NOI_ENFANTHORSDOM))
 
-enfantsHD_propres <- liens_long_hd %>%
+enfantsHD_indiv <- liens_long_hd %>%
   select(-ENFANT_DE) %>%
   rename(
     NOI=NOIPARENT_MENAGE
   ) %>%
   filter(!is.na(NOI_ENFANTHORSDOM))
 
-str(enfantsHD_propres)
-freq(enfantsHD_propres$NOI_ENFANTHORSDOM)
 
+str(enfantsHD_indiv)
+freq(enfantsHD_indiv$NOI_ENFANTHORSDOM)
+
+# Beaux enfants : enfant du conjoint qui ne sont pas les siens
 beaux_enfantsHD <- enfantsHD_conjoint %>%
   anti_join(
-    enfantsHD_propres,
+    enfantsHD_indiv,
     by=c(
       "IDENT_MEN",
       "NOI",
@@ -664,7 +1047,7 @@ freq(nb_beaux_enfantsHD$NBEAUX_ENFANTS_HORSDOM)
 
 enfantsHD_communs <- enfantsHD_conjoint %>%
   inner_join(
-    enfantsHD_propres,
+    enfantsHD_indiv,
     by=c(
       "IDENT_MEN",
       "NOI",
@@ -690,15 +1073,46 @@ nb_enfantsHD_communs <- enfantsHD_communs %>%
 str(nb_enfantsHD_communs)
 freq(nb_enfantsHD_communs$NENFANTS_COMMUNS_HORSDOM)
 
-###############################################################
+## Enfants propres : enfant de l'indiv qui ne sont pas les enfants du conjoint
+
+enfantsHD_propres <- enfantsHD_indiv %>%
+  anti_join(
+    enfantsHD_conjoint,
+    by=c(
+      "IDENT_MEN",
+      "NOI",
+      "NOI_ENFANTHORSDOM"
+    ) 
+  ) 
+str(enfantsHD_propres)
+freq(enfantsHD_propres$NOI_ENFANTHORSDOM)
+
+nb_enfantsHD_propres <- enfantsHD_propres %>%
+  group_by(
+    IDENT_MEN,
+    NOI
+  ) %>%
+  
+  summarise(
+    NENFANTS_PROPRES_HORSDOM =
+      n_distinct(NOI_ENFANTHORSDOM),
+    .groups="drop"
+  )
+
+str(nb_enfantsHD_propres)
+freq(nb_enfantsHD_propres$NENFANTS_PROPRES_HORSDOM)
+
+
+###############################################################.
 # 4. BEAUX-PARENTS
-###############################################################
+###############################################################.
 #
 # Conjoint d'un parent
 # qui n'est pas un parent légal
 #
-###############################################################
+###############################################################.
 
+## 4.a Beux parents des enfants qui vivent dans le ménage ----
 
 beaux_parents <- parents %>%
   
@@ -787,13 +1201,104 @@ nb_beaux_parents <- nb_beaux_parents %>%
 
 freq(nb_beaux_parents$SEXE_BEAUPARENT)
 
-# ####################NBEAUX_PARENTS# ###############################################################
-# # 5. FRATRIES
-# ###############################################################
+
+## 4.a Beux parents des enfants OLI ----
+
+beaux_parents_enfOLI <- parents_enfOLI %>%
+  
+  left_join(
+    couples,
+    by=c(
+      "IDENT_MEN",
+      "PARENT"="NOI"
+    )
+  ) %>%
+  
+  filter(
+    !is.na(CONJOINT)
+  ) %>%
+  
+  rename(
+    CONJOINT_PARENT = CONJOINT,
+    SEXE_CONJOINT_PARENT = SEXE_CONJOINT
+  ) 
+
+
+
+
+beaux_parents_enfOLI <- beaux_parents_enfOLI %>%
+  
+  anti_join(
+    parents_enfOLI %>%
+      rename(
+        CONJOINT_PARENT=PARENT
+      ),
+    by=c(
+      "IDENT_MEN",
+      "ENFANT",
+      "CONJOINT_PARENT"
+    )
+  ) %>%
+  rename(BEAUPARENT = CONJOINT_PARENT, 
+         SEXE_BEAUPARENT = SEXE_CONJOINT_PARENT)
+
+# pas d'anomlies (aucun n'enfant n'a 2 beaux-parents)
+anomalies <- beaux_parents_enfOLI %>%
+  mutate(ID = str_glue("{IDENT_MEN}0{ENFANT}"))
+anomalies <- anomalies %>%
+  filter(ID %in% anomalies$ID[duplicated(anomalies$ID)])
+
+nb_beaux_parents_enfOLI <- beaux_parents_enfOLI %>%
+  
+  group_by(
+    IDENT_MEN,
+    ENFANT
+  ) %>%
+  
+  summarise(
+    NBEAUX_PARENTS_enfOLI =
+      n_distinct(BEAUPARENT),
+    SEXE_BEAUPARENT_enfOLI = list(na.omit(SEXE_BEAUPARENT)),
+    BEAUPAR2E_enfOLI = list(na.omit(BEAUPARENT)),
+    .groups="drop"
+  ) %>%
+  
+  rename(
+    NOI=ENFANT
+  )
+
+str(nb_beaux_parents_enfOLI)
+freq(nb_beaux_parents_enfOLI$NBEAUX_PARENTS_enfOLI)
+unique(nb_beaux_parents_enfOLI$SEXE_BEAUPARENT_enfOLI)
+
+nb_beaux_parents_enfOLI <- nb_beaux_parents_enfOLI %>%
+  mutate(
+    SEXE_BEAUPARENT_enfOLI = map_chr(SEXE_BEAUPARENT_enfOLI, \(x) {
+      
+      x <- sort(na.omit(x))
+      
+      case_when(
+        identical(x, c("1", "2")) ~ "Vit avec un beau-père et une belle-mère",
+        identical(x, "2") ~ "Vit avec une belle-mère",
+        identical(x, "1") ~ "Vit avec un beau-père",
+        length(x) == 0 ~ "Sexe beau-parent inconnu",
+        TRUE ~ NA_character_
+      )
+      
+    }), 
+    BEAUPAR2E_enfOLI = as.character(BEAUPAR2E_enfOLI)
+  )
+
+freq(nb_beaux_parents_enfOLI$SEXE_BEAUPARENT_enfOLI)
+
+
+#################################################################.
+# # 5. FRATRIES ------
+# ###############################################################.
 # #
 # # On compare tous les enfants du ménage entre eux
 # #
-# ###############################################################
+# ###############################################################.
 # parents_beauxparents <- parents %>% left_join(beaux_parents)
 paires_fratrie <- parents %>%
   
@@ -857,9 +1362,9 @@ parents_communs <- paires_fratrie %>%
 # freq(parents_communs$NPARENTS_COMMUNS_MENAGE)
 # # On a bcp d'enfant qui ont un seul parent en commun mais prbablement lié aux familles monoparentales
 # 
-###############################################################
+###############################################################.
 # 6. FRERES / SOEURS TOUS CONFONDUS
-###############################################################
+###############################################################.
 
 
 
@@ -901,9 +1406,9 @@ nb_freres_soeurs <- nb_freres_soeurs
 
 
 
-# ###############################################################
+# ###############################################################.
 # # 7. FRERES / SOEURS GERMAINS
-# ###############################################################
+# ###############################################################.
 # 
 # 
 # freres_soeurs <- parents_communs %>%
@@ -945,9 +1450,9 @@ nb_freres_soeurs <- nb_freres_soeurs
 # 
 # freq(nb_freres_soeurs$N_FRERES_SOEURS_GERMAINS)
 # 
-###############################################################
+###############################################################.
 # 7. DEMI-FRERES / DEMI-SOEURS
-###############################################################
+###############################################################.
 
 
 demi_freres_soeurs <- parents_communs %>%
@@ -988,14 +1493,14 @@ str(nb_demi_freres_soeurs)
 freq(nb_demi_freres_soeurs$N_DEMI_FRERES_SOEURS)
 
 
-###############################################################
+###############################################################.
 # 8. QUASI-FRERES / SOEURS PAR ALLIANCE
-###############################################################
+###############################################################.
 #
 # Aucun parent commun
 # mais un parent de l'un est conjoint du parent de l'autre
 #
-###############################################################
+###############################################################.
 
 
 quasi_freres_soeurs <- parents_communs %>%
@@ -1038,9 +1543,9 @@ nb_quasi_freres_soeurs <- bind_rows(
 str(nb_quasi_freres_soeurs)
 freq(nb_quasi_freres_soeurs$N_QUASI_FRERES_SOEURS)
 
-###############################################################.
+###############################################################..
 # Position dans l'adelphie ####
-###############################################################.
+###############################################################..
 
 enfants2 <- indiv %>%
   filter(ENFANT == "1") %>%
@@ -1068,12 +1573,13 @@ freq(enfants2$POSITION_FRATERIE)
 freq(enfants2$RANG_ENFANT_SEXE)
 
 
-###############################################################
-# 9. ASSEMBLAGE FINAL DANS INDIV
-###############################################################
+###############################################################.
+# 9. ASSEMBLAGE FINAL DANS INDIV ##############################
+###############################################################.
 
 
 indiv_fam <- indiv %>%
+  filter(IDENT_IND %in% indiv_socdem_OLP$IDENT_IND) %>%
   
   left_join(
     nb_parents,
@@ -1086,6 +1592,12 @@ indiv_fam <- indiv %>%
   
   left_join(
     nb_enfants,
+    by=c(
+      "IDENT_MEN",
+      "NOI"
+    ))%>%
+  left_join(
+    nb_enfants_oli,
     by=c(
       "IDENT_MEN",
       "NOI"
@@ -1129,6 +1641,13 @@ indiv_fam <- indiv %>%
     )
   ) %>%
   left_join(
+    nb_enfants_propres,
+    by=c(
+      "IDENT_MEN",
+      "NOI"
+    )
+  ) %>%
+  left_join(
     nb_beaux_enfants %>%
       rename("NBEAUX_ENFANTS_CONJOINT" = "NBEAUX_ENFANTS"),
     by=c(
@@ -1136,6 +1655,30 @@ indiv_fam <- indiv %>%
       "CONJOINT" = "NOI"
     )
   ) %>%
+  
+  left_join(
+    nb_beaux_enfants_oli,
+    by=c(
+      "IDENT_MEN",
+      "NOI"
+    )
+  ) %>%
+  
+  left_join(
+    nb_enfants_communs_oli,
+    by=c(
+      "IDENT_MEN",
+      "NOI"
+    )
+  ) %>%
+  left_join(
+    nb_enfants_propres_oli,
+    by=c(
+      "IDENT_MEN",
+      "NOI"
+    )
+  ) %>%
+  
   
   left_join(
     nb_beaux_enfantsHD,
@@ -1199,38 +1742,57 @@ indiv_fam <- indiv %>%
     by=c(
       "IDENT_MEN",
       "NOI"
-    )) %>%
-  
+    ))
+
+str(indiv_fam)
+summary(indiv_fam)
+
+
+
+indiv_fam <- indiv_fam %>%
+  left_join(menages %>% select(IDENT_MEN, NENFANTS_OLP, NENFANTS_OLI_MENAGE = NENFANTS_OLI)) %>%
   mutate(
-    
+    # Variables non conditionnées par OLI / OLP
     across(
-      c(
+      c(        
         NPARENTS,
-        NENFANTS,
+        NENFANTS_HORSDOM,
         NCONJOINT,
-        NBEAUX_ENFANTS,
-        NBEAUX_ENFANTS_CONJOINT,
-        NENFANTS_COMMUNS,
+        NBEAUX_ENFANTS_HORSDOM,
+        NENFANTS_COMMUNS_HORSDOM,
+        NBEAUX_ENFANTS_HORSDOM_CONJOINT,
         NBEAUX_PARENTS,
         N_FRERES_SOEURS_TOUS,
         N_DEMI_FRERES_SOEURS,
-        N_QUASI_FRERES_SOEURS
+        N_QUASI_FRERES_SOEURS,
+        NENFANTS_OLI,
+        NBEAUX_ENFANTS_OLI,
+        NENFANTS_COMMUNS_OLI,
+        NENFANTS_PROPRES_OLI,
+        NENFANTS,
+        NBEAUX_ENFANTS,
+        NBEAUX_ENFANTS_CONJOINT,
+        NENFANTS_COMMUNS,
+        NENFANTS_PROPRES
       ),
-      ~replace_na(.x,0)
-    )
-    
-  )
+      ~ replace_na(.x, 0)
+    ))
+
+
+
+
+
 
 
 #nouvelles variables
 names(indiv_fam)[!(names(indiv_fam) %in% names(indiv))]
 
-###############################################################
+###############################################################.
 # FIN
 #
 # indiv_fam est la table indiv enrichie
 #
-###############################################################
+###############################################################.
 
 
 for (var in c("NPARENTS",
@@ -1245,24 +1807,24 @@ for (var in c("NPARENTS",
               "N_FRERES_SOEURS_TOUS",
               "N_DEMI_FRERES_SOEURS",
               "N_QUASI_FRERES_SOEURS")) {
-  print(paste0("# Tris a plat de ", var))
+  print(paste0("# Tri a plat de ", var))
   print(freq(indiv_fam[[var]]))
 }
 
 
 
 
-###############################################################
+###############################################################.
 # 6. MOCO_DET
-###############################################################
+###############################################################.
 
 
 indiv_fam <- indiv_fam %>%
   
   mutate(
-    #--------------------------------------------------------------
+    #--------------------------------------------------------------.
     # ENFANTS
-    #--------------------------------------------------------------
+    #--------------------------------------------------------------.
     
     MOCO_DET_ENF = case_when(
       
@@ -1322,9 +1884,9 @@ freq(indiv_fam$MOCO_DET_ENF_SEXE)
 indiv_fam <- indiv_fam %>%
   
   mutate(
-    #--------------------------------------------------------------
+    #--------------------------------------------------------------.
     # ADULTES
-    #--------------------------------------------------------------
+    #--------------------------------------------------------------.
     
     MOCO_DET_ADU = case_when(
       ENFANT == "2" &
@@ -1423,9 +1985,9 @@ freq(indiv_fam$N_DEMI_FRERES_SOEURS)
 freq(indiv_fam$SEXE_CONJOINT)
 class(indiv_fam$SEXE_CONJOINT)
 
-##############################################################
+##############################################################.
 # des variables socio_demo pour tous : individus, conjoint, parents, beaux parents
-##############################################################
+##############################################################.
 
 indiv_socdem <- indiv_socdem %>%
   select(IDENT_MEN, NOI, any_of(variables_socdem))
@@ -1451,17 +2013,17 @@ indiv_fam_enrichie <- indiv_fam %>%
             suffix = c("", "_BEAUPARENT")) 
 
 
-###############################################################
+###############################################################.
 # 7. CONSTRUCTION DES NOYAUX FAMILIAUX
-###############################################################
+###############################################################.
 #
 # On travaille maintenant au niveau famille
 # et non ménage
 # Un noyau = un couple ou un parent + enfant 
 #
-###############################################################
+###############################################################.
 
-menages <- readRDS("Data_output/menages.Rds")
+
 names(menages)
 # On va coder le type de famille a partir de la situation des adultes car il y a toujours un adulte dans un noyaux familial (couple ou parent + enfant)
 
@@ -1851,11 +2413,10 @@ freq(menages_from_indiv$TAF)
 names(menages_from_indiv)
 table(menages_from_indiv$TAF, menages_from_indiv$COUPLE_SEXE)
 
-###############################################################################
+###############################################################.################
 ## AJOUT SUR LES TABLES ####
-##############################################################################
+###############################################################.###############
 
-menages <- readRDS("Data_output/menages.Rds")
 names(menages)
 menages[menages == ""] <- NA 
 menages <- menages %>%
@@ -1903,6 +2464,7 @@ tab <- table(indiv_fam_enrichie$TAF, indiv_fam_enrichie$MOCO_DET_SEXE) %>%
   filter(Freq > 0) %>%
   filter(Var1 != "Autre ménage (complexe)") %>%
   mutate(MOCO_DET_SEXE2 = case_when(
+    Var2 == "Enfant du couple dans une famille recomposée" ~ str_glue("{Var2}"),
     Var1 == "Famille recomposée (avec enfant(s) du couple)" ~ str_glue("{Var2} (avec enfant(s) du couple)"), 
     Var1 =="Famille recomposée (sans enfant du couple)" ~ str_glue("{Var2}  (sans enfant du couple)"), 
     TRUE ~ str_glue("{Var2}")
@@ -1977,15 +2539,63 @@ saveRDS(menages, "Data_output/data_recode/menages.Rds")
 # Sorties pour les annexes 
 doc <- read_docx()
 
+indiv_fam_enrichie$TYPOLOG
+freq(indiv_fam_enrichie$IDOLOG)
+freq(indiv_fam_enrichie$DOLOG)
+
+## Temporaire : occupation du logement des enfants
+
 tab <- indiv_fam_enrichie %>%
+  rec_TYPOLOG() %>%
+  rec_IDOLOG() %>%
   filter(ENFANT == "1") %>%
   mutate(Effectifs = T) %>%
   as_survey_design(weights = PONDIND) %>%
   tbl_svysummary(
-    include = c("MOCO_DET", "MOCO_DET_SEXE", "MOCO_DET_SEXE2", "ANNEE_BDF", "Effectifs"), 
-    statistic = list(all_categorical() ~ "{p}", 
+    include = c("MOCO_DET_SEXE",
+                "TYPOLOG","DOLOG", "IDOLOG", "Effectifs"),
+    by = MOCO_DET_SEXE, 
+    statistic = list(all_categorical() ~ "{p}%\n({n_unweighted})", 
                      Effectifs ~ "{n_unweighted}"),
-    by = "ANNEE_BDF", 
+    percent = "column") %>%
+  add_overall(last = T) %>%
+  modify_header(all_stat_cols() ~ "**{level}**") %>%
+  as_flex_table() |>
+  font(fontname = "Garamond", part = "all") |>
+  fontsize(size = 10, part = "all") |>
+  autofit()
+
+tab
+
+doc <- doc %>%
+  body_add_par(
+    "Occupation du logement des enfants",
+    style = "heading 2"
+  ) %>%
+  body_add_flextable(tab) %>%
+  body_add_par(
+    "Champ : Enfants du ménage (au sens du TCM), vivant dans des ménages formés par des individus de 21 à 60 ans. Pourcentages en colonne ; effectifs non pondérés entre parenthèses.",
+    style = "Normal"
+  ) %>%
+  body_add_par("", style = "Normal")
+
+
+print(
+  doc,
+  target = "Resultats/occupation_logement_enfants_OLP.docx"
+)
+
+tab <- indiv_fam_enrichie %>%
+  rec_TYPOLOG() %>%
+  rec_IDOLOG() %>%
+  filter(ENFANT == "1") %>%
+  mutate(Effectifs = T) %>%
+  as_survey_design(weights = PONDIND) %>%
+  tbl_svysummary(
+    include = c("MOCO_DET", "MOCO_DET_SEXE", "MOCO_DET_SEXE2", "ANNEE_BDF", "Effectifs"),
+                by = ANNEE_BDF, 
+    statistic = list(all_categorical() ~ "{p} ({n_unweighted})", 
+                     Effectifs ~ "{n_unweighted}"),
     percent = "column") %>%
   add_overall(last = T) %>%
   as_flex_table() |>
@@ -1994,6 +2604,7 @@ tab <- indiv_fam_enrichie %>%
   autofit()
 
 tab
+
 doc <- doc %>%
   body_add_flextable(
     tab |> 
@@ -2059,4 +2670,11 @@ doc <- doc %>%
   )
 dir.create("Resultats")
 print(doc, target = "Resultats/resultats_AMF_indiv-menages.docx")
+
+
+
+
+
+
+
 

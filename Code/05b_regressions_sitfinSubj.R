@@ -88,7 +88,7 @@ library(ordinal)
 
 
 
-reg <- clm(AISE ~ ANNEE_BDF + NIVIE + n_FractionClasse + AGE + NENFANTS + NENFANTS_HORSDOM + MOCO_DET*SEXE,
+reg <- clm(AISE ~ ANNEE_BDF + NIVIE + n_FractionClasse + AGE + NENFANTS + NENFANTS_HORSDOM + MOCO_DET_SEXE,
            data = data, 
            weights = PONDIND)
 summary(reg)
@@ -107,6 +107,7 @@ tblreg <- tbl_regression(reg, exponentiate = T,
   autofit()
 
 tblreg
+
 doc <-
   read_docx() %>%
   body_add_flextable(
