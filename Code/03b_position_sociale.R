@@ -91,10 +91,10 @@ familles <- familles %>%
   mutate(MENAGE_PUBLICPRIVE = as.factor(MENAGE_PUBLICPRIVE)) %>%
   mutate(n_Diffage_HF = AGE_H - AGE_F)
 
-# Retours à la ligne dans les libellés (pour les légendes de graphiques)
-levels(familles$TDM8) <- sapply(levels(familles$TDM8),
-                                function(x){ insert_line_breaks(x, 30) },
-                                USE.NAMES = F)
+# # Retours à la ligne dans les libellés (pour les légendes de graphiques)
+# levels(familles$TDM8) <- sapply(levels(familles$TDM8),
+#                                 function(x){ insert_line_breaks(x, 30) },
+#                                 USE.NAMES = F)
 
 
 ##############################################################################
@@ -137,18 +137,18 @@ familles %>%
   ggplot(aes(x = AGEPR, y = prop, fill = TDM8)) +
   geom_area(position = "fill") +
   scale_y_continuous(labels = scales::percent) +
-  scale_fill_grey() +
+  scale_fill_grey(labels = \(x) stringr::str_wrap(x, width = 25)) +
   labs(
     x = "Âge de la personne de référence du ménage",
     y = "Répartition des types de ménage",
-    fill = "Type de ménage"
+    fill = "Type de\nménage"
   ) +
   theme_tufte() +
   theme(
     legend.position = "bottom",
     legend.title = element_text(face = "bold")
   ) +
-  guides(fill = guide_legend(nrow = 2, byrow = TRUE)) +
+  guides(fill = guide_legend(nrow = 3, byrow = TRUE)) +
   geom_vline(aes(xintercept = age_min)) +
   geom_vline(aes(xintercept = age_max))
 

@@ -67,6 +67,7 @@ summary(indiv$PART_VETEMENTS)
 # 2. Sélection de la population étudiée ----
 ################################################################################.
 library(fixest)
+
 # Restriction aux enfants
 enfants <- indiv |>
   filter(ENFANT == "1")

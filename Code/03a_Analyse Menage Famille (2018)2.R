@@ -128,6 +128,7 @@ variables_socdem <- c(
   "AGE", 
   "AG6",
   "ETAMATRI",
+  "PACS",
   "COUPLE",
   "DIPL",
   "DIP14",
@@ -2354,12 +2355,22 @@ menages_from_indiv3 <- reduce(
 
 
 tab <- table(menages_from_indiv3$COUPLE_SEXE, menages_from_indiv3$SEXE_H, menages_from_indiv3$SEXE_F, useNA = "ifany") %>%
-  as.data.frame()
+  as.data.frame() %>%
+  filter(Freq > 0)
+tab
 # Pour les personnes qui vivent en couple de meme sexe, si la presonne de référence est un homme alors sont conjoint est en "_F", si la personne de ref est une femme alors sa conjointe est "_H"
 
 anomalies<- menages_from_indiv3 %>%
   filter(IDENT_MEN %in% menages_from_indiv3$IDENT_MEN[duplicated(menages_from_indiv3$IDENT_MEN)]) 
 # Normal car on a qu'une seule personne de référence par ménage
+
+anomalies<- menages_from_indiv3 %>%
+  filter(!is.na(COUPLE_SEXE) & (is.na(NOI_H)|is.na(NOI_F)))
+anomalies<- menages_from_indiv3 %>%
+  filter(!is.na(COUPLE_SEXE) & (is.na(CS12_H)|is.na(CS12_F)))
+freq(adultes$CS12)
+anomalies<- menages_from_indiv3 %>%
+  filter(!is.na(COUPLE_SEXE) & (is.na(IPROPLOC_H)|is.na(IPROPLOC_F)))
 
 # Revenus individuels
 freq(menages_from_indiv3$n_REVENUS_indiv_cut_F)
@@ -2543,6 +2554,9 @@ indiv_fam_enrichie$TYPOLOG
 freq(indiv_fam_enrichie$IDOLOG)
 freq(indiv_fam_enrichie$DOLOG)
 
+Encoding(indiv_fam_enrichie$MOCO_DET)
+unique(indiv_fam_enrichie$MOCO_DET)
+
 ## Temporaire : occupation du logement des enfants
 
 tab <- indiv_fam_enrichie %>%
@@ -2552,7 +2566,7 @@ tab <- indiv_fam_enrichie %>%
   mutate(Effectifs = T) %>%
   as_survey_design(weights = PONDIND) %>%
   tbl_svysummary(
-    include = c("MOCO_DET_SEXE",
+    include = c("MOCO_DET",
                 "TYPOLOG","DOLOG", "IDOLOG", "Effectifs"),
     by = MOCO_DET_SEXE, 
     statistic = list(all_categorical() ~ "{p}%\n({n_unweighted})", 

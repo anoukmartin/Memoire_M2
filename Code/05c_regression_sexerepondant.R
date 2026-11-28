@@ -48,27 +48,30 @@ data$PONDMEN <- data$PONDMEN/mean(data$PONDMEN)
 dataplot <- data 
 levels(dataplot$TDM8_SEXE) <- sapply(levels(dataplot$TDM8_SEXE), 
                                      function(x) {insert_line_breaks(x, 35)})
-
+dataplot$SEEXREP
 ggp <- dataplot %>%   
-ggplot() +
+  mutate(SEXEREP = SEXEREP %>% fct_relevel("Femme", "Homme")) %>%
+  ggplot() +
   aes(x = TDM8_enfantpropre, fill = SEXEREP, by = TDM8_enfantpropre, weight = PONDMEN,
       label = scales::percent(after_stat(prop), accuracy = 1)) +
   geom_bar(position = "fill", color = "black") +
   geom_text(
     stat = "prop", 
-    position = position_fill(.5)
+    position = position_fill(.5), 
+    size = 3
   ) +
-  scale_y_continuous(labels = scales::percent) +
+  scale_y_reverse(labels = scales::percent) +
   labs(
-    #title = titre,
     x = "Présence d'enfants d'unions anterieures",
-    y = "Pourcentage",
+    y = "Part des ménages",
+    fill = "Catégorie de sexe de\nl'individu répondant à l'enquête"
   ) +
+  scale_x_discrete(labels = \(x) stringr::str_wrap(x, width = 15))+
   coord_flip() +
-  scale_fill_manual(values = c("#fdb863", "#b2abd2"))  +
-  facet_wrap(facets = ~TDM8_enfantcouple) +
+  scale_fill_grey(start = 0.4)  +
+  facet_wrap(facets = ~TDM8_enfantcouple, ncol = 1) +
   theme_tufte()+
-  theme(legend.position = "bottom", legend.box = "horizontal", legend.title = element_blank())
+  theme(legend.position = "bottom", legend.box = "horizontal")
 ggp
 
 doc <- read_docx() %>%
@@ -98,7 +101,7 @@ tab <- data %>%
   font(fontname = "Garamond", part = "all") |>
   fontsize(size = 10, part = "all") |>
   autofit()
-
+tab
 
 ano <- data %>%
   filter(is.na(n_RevenusContribF_cut))
@@ -125,11 +128,15 @@ data <- data %>%
   mutate(
     n_FractionClasse = fct_relevel(
       n_FractionClasse,
-      "'Petits-moyens' [C3]"
+      "Classes moyennes salariées : biactives et propriétaires (24%) [C3]"
     ),
     TDM8_SEXE = fct_relevel(
       TDM8_SEXE,
       "Couple avec uniquement enfant(s) du couple"
+    ),
+    TDM8_enfantcouple = fct_relevel(
+      TDM8_enfantcouple,
+      "Couple avec enfant(s) commun(s)"
     ),
     TDM8_enfantpropre = fct_relevel(
       TDM8_enfantpropre,
@@ -155,9 +162,12 @@ data <- data %>%
     NENFANTS == "Aucun" ~ F, 
     TRUE ~ T
   ))
+dataAGE_ENFANTS_MENAGE_MOYEN
+data$TDM8_enfantpropre
 
 reg <- glm(
-  formula = SEXEREP ~ NIVIE + n_FractionClasse + n_RevenusContribF_cut +  ANNEE_BDF + TDM8_enfantcouple*TDM8_enfantpropre   , 
+  formula = SEXEREP ~  n_FractionClasse + n_RevenusContribF_cut +  
+    ANNEE_BDF + TDM8_SEXE, 
   data = data,
   weights = PONDMEN,
   family = "quasibinomial"
@@ -167,10 +177,10 @@ data$n_RevenusContribF_cut
 summary(reg)
 
 
-tblreg <- tbl_regression(reg, exponentiate = T, conf.int = F,
-                         label = list(NIVIE ~ "Niveau de vie mensuel (en centaine d'euros)", 
-                                      n_FractionClasse ~ "Position sociale du ménage")) %>%
-  bold_p(t = 0.1)%>%
+tblreg <- tbl_regression(reg, 
+                         exponentiate = T, conf.int = F,
+                         label = list(n_FractionClasse ~ "Position sociale du ménage")) %>%
+  bold_p(t = 0.05)%>%
   bold_labels() %>%
   add_glance_source_note() |> 
   as_flex_table() |>
@@ -196,3 +206,188 @@ doc <- doc |>
 
 print(doc, target = "Resultats/resultats_regression_sexe-repondant-e.docx")
 
+data %>%
+  filter(str_detect(TAF, "recomposée")) %>%
+  mutate(TDM8_SEXE = fct_infreq(TDM8_SEXE, w = PONDMEN)) %>%
+  ggplot() +
+  geom_bar(
+    aes(x = TDM8_SEXE, weight = PONDMEN, y = after_stat(count / sum(count)), 
+        fill = TDM8_enfantpropre)
+  ) +
+  geom_text(
+    aes(
+      x = TDM8_SEXE,
+      weight = PONDMEN,
+      y = after_stat(count / sum(count)),
+      label = after_stat(scales::percent(count / sum(count), accuracy = 1))
+    ), size = 3,
+    stat = "count",
+    hjust = -0.2
+  ) +
+  coord_flip() +
+  scale_x_discrete(labels = \(x) stringr::str_wrap(x, width = 30)) +
+  scale_y_continuous(
+    labels = scales::percent,
+    limits = c(0, 0.4)
+  ) +
+  scale_fill_grey() +
+  labs(x = NULL, y = NULL) +
+  theme_tufte() + 
+  theme(legend.position = "bottom")
+
+library(ggpattern)
+
+
+
+data %>%
+  filter(str_detect(TAF, "recomposée")) %>%
+  mutate(TDM8_SEXE = fct_infreq(TDM8_SEXE, w = PONDMEN)) %>%
+  ggplot() +
+  aes(
+    x = TDM8_SEXE,
+    fill = TDM8_enfantpropre,
+    weight = PONDMEN, 
+    label = scales::percent(after_stat(count / sum(count)), accuracy = 1)
+  ) +
+  geom_bar_pattern(
+    aes(pattern = TDM8_enfantcouple),
+    #position = "fill",
+    colour = "grey10",
+    pattern_colour = "white",
+    pattern_fill = "white", 
+    pattern_density = 0.05
+  ) +
+  geom_text(
+    size = 3,
+    stat = "count",
+    vjust = 0.2
+  ) + 
+  scale_x_discrete(labels = \(x) stringr::str_wrap(x, width = 30)) +
+  scale_fill_grey() +
+  labs(x = NULL, y = NULL) +
+  theme_tufte() + 
+  theme(legend.position = "bottom")
+
+
+
+data %>%
+  filter(str_detect(TAF, "recomposée")) %>%
+  mutate(TDM8_SEXE = fct_infreq(TDM8_SEXE, w = PONDMEN)) %>%
+  mutate(TDM8_enfantcouple = TDM8_enfantcouple  %>%
+           fct_recode(
+    "Avec" = "Couple avec enfant(s) commun(s)", 
+    "Sans" = "Couple sans enfant commun"
+  )) %>%
+  mutate(TDM8_enfantpropre = TDM8_enfantpropre  %>%
+           fct_recode(
+             "des deux membres du couple" = "enfant(s) des deux membres du couple", 
+             "de l'homme" = "un ou des enfant(s) du père", 
+             "de la femme" = "un ou des enfant(s) de la mère"
+           )) %>%
+  ggplot() +
+  aes(
+    x = TDM8_SEXE,
+    fill = TDM8_enfantpropre,
+    weight = PONDMEN
+  ) +
+  geom_bar_pattern(
+    aes(pattern = TDM8_enfantcouple),
+    #position = "fill",
+    colour = "grey20",
+    pattern_colour = "white",
+    pattern_fill = "white",
+    pattern_density = 0.05
+  ) +
+  geom_text(
+    aes(
+      label = after_stat(
+        scales::percent(count / sum(count), accuracy = 1)
+      )
+    ),
+    stat = "count",
+    vjust = -0.5,
+    #position = position_stack(vjust = 0.5),
+    size = 3
+  )+
+  #coord_flip() +
+  scale_x_discrete(labels = \(x) stringr::str_wrap(x, width = 20)) +
+  scale_y_continuous(
+    breaks = NULL,
+    labels = scales::label_number(big.mark = " ")
+  )+
+  scale_fill_manual(values = c("grey30", "grey50", "grey70"), 
+             labels = \(x) stringr::str_wrap(x, width = 15)) +
+  scale_pattern_manual(
+    values = c( "stripe", "none"), 
+    labels = \(x) stringr::str_wrap(x, width = 15)
+  ) +
+  labs(x = NULL, y = NULL, 
+       fill = "Enfants\npropres", 
+       pattern = "Enfants\ncommuns") +
+  theme_tufte() +
+  theme(
+    legend.position = "bottom",
+    #legend.box = "vertical", 
+    #legend.justification = "left",
+    legend.box.just = "left"
+  )
+
+
+library(ggmosaic2)
+data %>%
+  filter(str_detect(TAF, "recomposée")) %>%
+  nrow()
+
+freq(menages$TAF)
+freq(menages$TDM8_SEXE)
+
+data %>%
+  filter(str_detect(TAF, "recomposée")) %>%
+  mutate(TDM8_SEXE = fct_rev(fct_infreq(TDM8_SEXE, w = PONDMEN))) %>%
+  ggplot() +
+  geom_mosaic(
+    aes(
+      x = product(TDM8_enfantpropre, TDM8_enfantcouple),
+      weight = PONDMEN,
+      fill = TDM8_enfantpropre
+    ),
+    colour = "grey20"
+  ) +
+  scale_fill_grey() +
+  labs(x = NULL, y = NULL, fill = NULL) +
+  theme_tufte() +
+  theme(legend.position = "bottom")
+
+  
+  aes(
+    x = MOCO_DET,
+    fill = TDM8_SEXE,
+    weight = PONDIND, 
+    by = MOCO_DET, 
+    label = scales::percent(after_stat(prop), accuracy = 1)
+  ) +
+  geom_bar_pattern(
+    aes(pattern = TDM8_SEXE),
+    position = "fill",
+    colour = "grey10",
+    pattern_colour = "white",
+    pattern_fill = "white", 
+    pattern_density = 0.05
+  ) +
+  geom_text(
+    stat = "prop", 
+    position = position_fill(.5)
+  ) +
+  labs(
+    #title = titre,
+    x = NULL,
+    y = "Pourcentage",
+  ) +
+  scale_pattern_manual(
+    values = c("none", "stripe", "none", "stripe","none", "stripe")
+  ) +
+  scale_fill_manual(values = c("grey30", "grey30", "grey50", "grey50", "grey70", "grey70")) +
+  scale_y_continuous(labels = scales::percent) +
+  coord_flip() +
+  theme_tufte() +
+  theme(legend.position = "bottom", legend.box = "horizontal", legend.title = element_blank())

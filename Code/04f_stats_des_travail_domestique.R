@@ -313,23 +313,43 @@ for (var in travail_domestique) {
     mutate(
       !!nb_var := case_when(
         is.na(.data[[nb_var]]) & .data[[var]] == "2" ~ 0,
-        is.na(.data[[nb_var]]) & .data[[var]] == "1" 
-        ~ sample(
-            1:7,
-            size = 1,
-            prob = probs
-          ),
+        is.na(.data[[nb_var]]) & .data[[var]] %in% c("1", "8", "9") ~ NA,
+        # ~ sample(
+        #     1:7,
+        #     size = 1,
+        #     prob = probs
+          #),
         TRUE ~ .data[[nb_var]]
       )
     )
 }
 
-### Test avec miss mda ####
+names(dep_ind)
+freq(dep_ind$NBCUISINEA)
+freq(dep_ind$AIDEENFANT)
+freq(dep_ind$NBAIDEENFANT)
+freq(dep_ind$NBCHANGEENFANT)
 
-library(missMDA)
-library(dplyr)
+dep_ind <- dep_ind |>
+  mutate(
+    NBAIDEENFANT_TOUT = if_else(
+      is.na(NBAIDEENFANT) & is.na(NBCHANGEENFANT),
+      NA_real_,
+      rowSums(
+        pick(NBAIDEENFANT, NBCHANGEENFANT),
+        na.rm = TRUE
+      )
+    )
+  ) %>%
+  mutate(
+    AIDEENFANT_TOUT = case_when(
+      is.na(NBAIDEENFANT_TOUT) ~ NA,
+      NBAIDEENFANT_TOUT > 0 ~ "1", 
+      NBAIDEENFANT_TOUT == 0 ~ "2"))
 
-
+freq(dep_ind$AIDEENFANT_TOUT)
+freq(dep_ind$NBAIDEENFANT_TOUT)  
+travail_domestique <- c(travail_domestique, "AIDEENFANT_TOUT")
 
 # # Préparer le tableau mixte
 # dep_famd <- dep_ind |>
@@ -367,13 +387,16 @@ dep_ind <- dep_ind %>%
 
 travail_domestique <- travail_domestique %>%
   str_to_sentence()
-travail_domestique[c(9,10, 5,6)] <- c("Aide scolaire aux enfants",
-                                      "Soin/aide aux enfants", 
+
+travail_domestique[c(9,10, 11, 5,6)] <- c("Aide scolaire aux enfants",
+                                      "Soins corporels aux enfants", 
+                                      "Aide et soins aux enfants",
                                       "Cuisine du quotidien", 
                                       "Cuisine de récéption") 
 travail_domestique
-travail_menager <- travail_domestique[-c(9, 10)]
-travail_parental <- travail_domestique[c(9, 10)]
+
+travail_menager <- travail_domestique[-c(9, 10, 11)]
+travail_parental <- travail_domestique[c(9, 10, 11)]
 names(dep_ind)[-c(1, 2)] <- travail_domestique
 names(dep_ind)
 dep_ind
@@ -412,16 +435,22 @@ for (var in travail_domestique) {
   familles <- familles %>%
     mutate(
       !!var_couple2 := case_when(
+        .data[[var_F]] == 0 & .data[[var_H]] == 0 ~ "non-réalisée",
+        .data[[var_F]] > 0 & .data[[var_H]] == 0 ~ "exclusivement féminine",
+        .data[[var_H]] > 0 & .data[[var_F]] == 0 ~ "exclusivement masculine",
         .data[[var_couple]] == 0 ~ "identique",
-        .data[[var_couple]] > 0 ~ "féminine",
-        .data[[var_couple]] < 0 ~ "masculine")
-      )
+        .data[[var_couple]] > 0 ~ "dominante féminine",
+        .data[[var_couple]] < 0 ~ "dominante masculine") %>%
+        fct_relevel("exclusivement féminine", "dominante féminine", "identique", "dominante masculine", "exclusivement masculine",  "non-réalisée")
+      ) 
     
 }
 
 freq(familles$`Cuisine du quotidien_couple_n`)
 freq(familles$`Cuisine du quotidien_couple`)
 
+freq(familles$`Aide et soins aux enfants_couple_n`)
+freq(familles$`Aide et soins aux enfants_couple`)
 
 familles <- familles %>%
   filter(str_detect(TDM8_SEXE, "Couple")) %>%
@@ -438,12 +467,13 @@ familles <- familles %>%
              "Couple avec enfant(s) du couple, et avec au moins un enfant de chacun des membres du couple"
            )) 
 
-
+familles$SEXEREP
 tab <- familles %>%
+  rec_SEXE(Var = "SEXEREP",  NewVar = "Réalisation des dépenses courantes") %>%
   mutate(Effectifs = T) %>%
   as_survey_design(weights = PONDMEN) %>%
   tbl_svysummary(
-    include = c("TDM8_SEXE", paste0(travail_domestique, "_couple"), Effectifs), 
+    include = c("TDM8_SEXE", "Réalisation des dépenses courantes", paste0(travail_domestique, "_couple"), Effectifs), 
     by = TDM8_SEXE, 
     missing = "no",
     statistic = list(paste0(travail_domestique, "_couple") ~ "{p}%", 
@@ -472,7 +502,8 @@ tabprint
 #tabprint[c(9:10), c(2,3)] <- "/"
 
 
-
+nrow(tabprint)
+nmod <- 
 ft <- tabprint |>
   flextable() |>
   font(fontname = "Garamond", part = "all") |>
@@ -480,17 +511,18 @@ ft <- tabprint |>
   autofit() |>
   separate_header(split = "/") |>
   bold(part = "header") |>
-  align((1:40)[-seq(1, 40, 4)], j = 1, align = "right") |>
+  align((1:(nrow(tabprint)-1))[-c(1, seq(4, nrow(tabprint)-2, 7))], 
+        j = 1, align = "right") |>
   hline(part = "header") |>
   vline(j = c(1, 9, 10)) |>
-  hline(i = c(seq(1, 39, 4), 40)) |>
-  bold(i = c(seq(1, 39, 4), 41))
-
+  hline(i = c(1, seq(4, nrow(tabprint)-2, 7), nrow(tabprint)-1)) |>
+  bold(i = c(1, seq(4, nrow(tabprint)-2, 7), nrow(tabprint)))
 ft
+
 doc <- read_docx() |>
   body_add_flextable(ft)
 
-print(doc, target = "tableau.docx")
+print(doc, target = "Resultats/tableau_repartitions_taches.docx")
 
 
 ## Plot ####
@@ -501,15 +533,15 @@ plot_data <- familles %>%
     values_to = "repartition"
   ) %>%
   as_survey_design(weights = PONDMEN) %>%
-  filter(!is.na(repartition)) %>%
+  filter(!is.na(repartition) & repartition != "non-réalisée") %>%
   group_by(tache, TDM8_SEXE, repartition) %>%
   summarise(p = survey_mean(vartype = NULL)) %>%
   ungroup() %>%
   mutate(
     tache = stringr::str_remove(tache, "_couple")
   ) %>%
-  mutate(repartition = as.factor(repartition) %>%
-           fct_relevel("féminine", "identique", "masculine")) %>%
+  # mutate(repartition = as.factor(repartition) %>%
+  #          fct_relevel("féminine", "identique", "masculine")) %>%
   mutate(TDM8_enfantcouple = case_when(
     str_detect(TDM8_SEXE, "Couple sans enfant") ~ "Couple sans enfant commun", 
     TRUE ~ "Couple avec enfant(s) commun(s)"
@@ -519,6 +551,7 @@ plot_data <- familles %>%
     str_detect(TDM8_SEXE, "mère") ~ "un ou des enfant(s) de la mère",
     str_detect(TDM8_SEXE, "père") ~ "un ou des enfant(s) du père",
     TRUE ~ "sans enfant d'autre union"))
+
 freq(dataplot$TDM8_enfantcouple)
 freq(dataplot$TDM8_enfantpropre)
 freq(plot_data$tache)
@@ -529,36 +562,96 @@ levels(plot_data$TDM8_SEXE) <- sapply(
   function(x) {insert_line_breaks(x, 25)}
 )
 
+freq(data_plot$TDM8_SEXE)
+
+familles %>%
+  filter(!str_detect(TDM8_SEXE, "chacun")) %>%
+  filter(TDM8_SEXE != "Couple sans enfant") %>%
+  filter(!is.na(`Aide et soins aux enfants_couple`) & 
+           `Aide et soins aux enfants_couple` != "non-réalisée") %>%
+  nrow()
+
+familles %>%
+  filter(!str_detect(TDM8_SEXE, "chacun")) %>%
+  filter(TDM8_SEXE != "Couple sans enfant") %>%
+  filter(!is.na(`Aide et soins aux enfants_couple`)) %>% 
+  as_survey_design(weights = PONDMEN) %>%
+  tbl_svysummary(include = c("Aide et soins aux enfants_couple"), 
+                 by = TDM8_SEXE)
+
+# Aide et soins aux enfants (scol et soin)
 ggplot(plot_data %>%
          filter(!str_detect(TDM8_SEXE, "chacun")) %>%
-         filter(tache == "Soin/aide aux enfants") %>%
+         filter(tache == "Aide et soins aux enfants") %>%
          filter(TDM8_SEXE != "Couple sans enfant"),
-       aes(TDM8_SEXE, p, fill = repartition)) +
-  geom_col(color = "black") +
-  geom_text(aes(label = paste0(round(p*100, 1), "%")), 
-            position = position_fill(.5)) +
-  scale_y_continuous(labels = scales::percent) +
+       aes(TDM8_enfantpropre, p, fill = repartition)) +
+  geom_col(color = "grey20") +
+  geom_text(aes(label = paste0(round(p*100, 0), "%")), 
+            position = position_fill(.5), 
+            size = 3) +
+  scale_y_reverse(labels = scales::percent) +
   coord_flip() +
-  labs(x = NULL, y = "Pourcentage", fill = "Répartition dans le couple") + 
-  scale_fill_grey(start = 0.5, end = 0.9) +
+  labs(x = "Présence d'enfants d'unions anterieures", y = "Pourcentage", fill = "Répartition\ndans le couple") + 
+  scale_fill_grey(start = 0.3, end = 0.9, 
+                  labels = \(x) stringr::str_wrap(x, width = 15)) +
+  scale_x_discrete(labels = \(x) stringr::str_wrap(x, width = 15))+
+  facet_wrap(facets = ~TDM8_enfantcouple, ncol = 1, drop = T) +
   theme_tufte() + 
   theme(legend.position = "bottom")
+
+
+ggplot(plot_data %>%
+         filter(!str_detect(TDM8_SEXE, "chacun")) %>%
+         filter(tache == "Menage"), 
+       aes(TDM8_enfantpropre, p, fill = repartition)) +
+  geom_col(color = "grey20") +
+  geom_text(aes(label = paste0(round(p*100, 0), "%")), 
+            position = position_fill(.5), 
+            size = 3) +
+  scale_y_reverse(labels = scales::percent) +
+  coord_flip() +
+  labs(x = "Présence d'enfants d'unions anterieures", y = "Pourcentage", fill = "Répartition\ndans le couple") + 
+  scale_fill_grey(start = 0.3, end = 0.9, 
+                  labels = \(x) stringr::str_wrap(x, width = 15)) +
+  scale_x_discrete(labels = \(x) stringr::str_wrap(x, width = 15))+
+  facet_wrap(facets = ~TDM8_enfantcouple, ncol = 1, drop = T) +
+  theme_tufte() + 
+  theme(legend.position = "bottom")
+
+ggplot(plot_data %>%
+         filter(!str_detect(TDM8_SEXE, "chacun")) %>%
+         filter(tache == "Courses"), 
+       aes(TDM8_enfantpropre, p, fill = repartition)) +
+  geom_col(color = "grey20") +
+  geom_text(aes(label = paste0(round(p*100, 0), "%")), 
+            position = position_fill(.5), 
+            size = 3) +
+  scale_y_reverse(labels = scales::percent) +
+  coord_flip() +
+  labs(x = "Présence d'enfants d'unions anterieures", y = "Pourcentage", fill = "Répartition\ndans le couple") + 
+  scale_fill_grey(start = 0.3, end = 0.9, 
+                  labels = \(x) stringr::str_wrap(x, width = 15)) +
+  scale_x_discrete(labels = \(x) stringr::str_wrap(x, width = 15))+
+  facet_wrap(facets = ~TDM8_enfantcouple, ncol = 1, drop = T) +
+  theme_tufte() + 
+  theme(legend.position = "bottom")
+
   
 
- 
 ggplot(plot_data %>%
          filter(!str_detect(TDM8_SEXE, "chacun")) %>%
          filter(tache == "Aide scolaire aux enfants") %>%
          filter(TDM8_SEXE != "Couple sans enfant"),
        aes(TDM8_SEXE, p, fill = repartition)) +
-  geom_col(color = "black") +
-  geom_text(aes(label = paste0(round(p*100, 1), "%")), 
-            position = position_fill(.5))+
+  geom_col(color = "grey20") +
+  geom_text(aes(label = paste0(round(p*100, 0), "%")), 
+            position = position_fill(.5), 
+            size = 3)+
   #facet_wrap(~tache) +
-  scale_y_continuous(labels = scales::percent) +
+  scale_y_reverse(labels = scales::percent) +
   coord_flip() +
-  labs(x = NULL, y = "Pourcentage", fill = "Répartition dans le couple") + 
-  scale_fill_grey(start = 0.5, end = 0.9) +
+  labs(x = NULL, y = "Pourcentage", fill = "Répartition dans\nle couple") + 
+  scale_fill_grey(start = 0.5, end = 1) +
   theme_tufte() + 
   theme(legend.position = "bottom")
 
@@ -567,30 +660,35 @@ ggplot(plot_data %>%
          filter(!str_detect(TDM8_SEXE, "chacun")) %>%
          filter(tache %in% travail_menager)) +
        aes(TDM8_SEXE, p, fill = repartition) +
-  geom_col(color = "black") +
+  geom_col(color = "grey20") +
   geom_text(aes(label = paste0(round(p*100, 0), "%")), 
-            position = position_fill(.5))+
-  facet_wrap(~tache) +
-  scale_y_continuous(labels = scales::percent) +
-  coord_flip() +
+            position = position_fill(.5), 
+            size = 3)+
   facet_wrap(~tache, ncol = 2) +
-  labs(x = NULL, y = "Pourcentage", fill = "Répartition dans le couple") + 
-  scale_fill_grey(start = 0.5, end = 0.9) +
+  scale_y_reverse(labels = scales::percent) +
+  coord_flip() +
+  labs(x = NULL, y = "Pourcentage", fill = "Répartition\ndans le couple") + 
+  scale_fill_grey(start = 0.5, end = 0.9, 
+                  labels = \(x) stringr::str_wrap(x, width = 15)) +
   theme_tufte() + 
   theme(legend.position = "bottom")
 
 ggplot(plot_data %>%
          filter(!str_detect(TDM8_SEXE, "chacun")) %>%
          filter(tache == "Menage")) +
-  aes(TDM8_SEXE, p, fill = repartition) +
-  geom_col(color = "black") +
+  aes(TDM8_enfantpropre, p, fill = repartition) +
+  geom_col(color = "grey20") +
   geom_text(aes(label = paste0(round(p*100, 0), "%")), 
-            position = position_fill(.5))+
+            position = position_fill(.5), 
+            size = 3)+
   #facet_wrap(~tache) +
-  scale_y_continuous(labels = scales::percent) +
+  scale_y_reverse(labels = scales::percent) +
   coord_flip() +
-  labs(x = NULL, y = "Pourcentage", fill = "Répartition dans le couple") + 
-  scale_fill_grey(start = 0.5, end = 0.9) +
+  facet_wrap(facets = ~TDM8_enfantcouple, ncol = 1, drop = T) +
+  labs(x = NULL, y = "Pourcentage", fill = "Répartition\ndans le couple") + 
+  scale_fill_grey(start = 0.3, end = 0.9, 
+                  labels = \(x) stringr::str_wrap(x, width = 15)) +
+  scale_x_discrete(labels = \(x) stringr::str_wrap(x, width = 15))+
   theme_tufte() + 
   theme(legend.position = "bottom")
 
@@ -816,6 +914,8 @@ ggplot(coord_ind, aes(x = Dim.1, y = Dim.2, colour = TDM8_SEXE)) +
     colour = "Sexe"
   ) +
   coord_equal()
+
+
 
 
 # tbl_summary(

@@ -10,20 +10,33 @@ conso <- readRDS("Data_output/conso.Rds")
 adultes <- indiv %>%
   filter(ENFANT == "2") %>%
   left_join(familles %>% select(IDENT_MEN, TYPMEN5)) %>%
-  mutate(NENFANTS_PROPRES_HORSDOM = NENFANTS_HORSDOM - NENFANTS_COMMUNS_HORSDOM) 
+  mutate(NENFANTS_PROPRES_HORSDOM = NENFANTS_HORSDOM - NENFANTS_COMMUNS_HORSDOM)  %>%
+  mutate(SEXE_COUPLE = case_when(
+    SEXE == "1" & COUPLE == "1" ~ "Homme en couple cohabitant", 
+    SEXE == "1" & COUPLE == "2" ~ "Homme en couple non-cohabitant",
+    SEXE == "1" & COUPLE == "3" ~ "Homme célibataire", 
+    SEXE == "2" & COUPLE == "1" ~ "Femme en couple cohabitant", 
+    SEXE == "2" & COUPLE == "2" ~ "Femme en couple non-cohabitant",
+    SEXE == "2" & COUPLE == "3" ~ "Femme célibataire"
+  ) %>%
+    fct_relevel(
+      "Femme célibataire", "Femme en couple non-cohabitant", "Femme en couple cohabitant",
+      "Homme célibataire", "Homme en couple non-cohabitant", "Homme en couple cohabitant"
+    ))
+freq(adultes$SEXE_COUPLE)
 
 datatab <- adultes %>%
   mutate(across(starts_with("NENFANT"), ~ .x > 0))
 
 
 tab <- datatab %>%
+  rec_COUPLE() %>%
   as_survey_design(weights = PONDIND) %>%
   tbl_svysummary(
-    by = COUPLE,
-    include = c(COUPLE, NENFANTS, NENFANTS_OLI, NENFANTS_HORSDOM, 
+    by = SEXE_COUPLE,
+    include = c(NENFANTS_OLI, NENFANTS_HORSDOM, 
                 NENFANTS_PROPRES_OLI, NENFANTS_COMMUNS_OLI,
-                NENFANTS_PROPRES_HORSDOM,
-                NENFANTS_COMMUNS_HORSDOM, 
+                NENFANTS_PROPRES_HORSDOM,       NENFANTS_COMMUNS_HORSDOM, 
                 NENFANTS_OLP),
                 
     percent = "column",
@@ -32,6 +45,206 @@ tab <- datatab %>%
   )
 
 tab
+
+datatab$SEXE
+tab <- datatab %>%
+  rec_COUPLE() %>%
+  mutate(A_ENFANTS = NENFANTS_OLP | NENFANTS_OLI | NENFANTS_HORSDOM) |>
+  filter(SEXE == "2") |>
+  as_survey_design(weights = PONDIND) %>%
+  tbl_svysummary(
+    by = NENFANTS,
+    include = c(SEXE_COUPLE),
+    
+    percent = "column",
+    statistic = all_categorical() ~ "{n} ({p} %)",
+    missing = "ifany"
+  )
+
+tab
+
+library(srvyr)
+
+library(tidyverse)
+library(ggplot2)
+library(scales)
+
+vars <- c(
+ # "NENFANTS_OLP",
+  "NENFANTS_PROPRES", 
+  #"NENFANTS_COMMUNS",
+ # "NENFANTS_OLI",
+  "NENFANTS_PROPRES_OLI",
+  #"NENFANTS_COMMUNS_OLI",
+ # "NENFANTS_HORSDOM",
+  "NENFANTS_PROPRES_HORSDOM"
+  #"NENFANTS_COMMUNS_HORSDOM"
+  
+)
+
+data_graph <- datatab %>%
+  filter(
+    NENFANTS_PROPRES |
+      NENFANTS_PROPRES_OLI |
+      NENFANTS_PROPRES_HORSDOM
+  ) %>%
+  mutate(
+    COUPLE = case_when(
+      COUPLE == "1" ~ "En couple cohabitant",
+      COUPLE == "2" ~ "En couple non-cohabitant",
+      COUPLE == "3" ~ "Célibataire"
+    ) %>%
+      fct_relevel(
+        "En couple cohabitant",
+        "En couple non-cohabitant",
+        "Célibataire"
+      )
+  ) %>%
+  select(SEXE_COUPLE, COUPLE, SEXE, PONDIND, all_of(vars)) %>%
+  pivot_longer(
+    cols = all_of(vars),
+    names_to = "VARIABLE",
+    values_to = "PRESENCE"
+  ) %>%
+  mutate(
+    LIEN = case_when(
+      str_detect(VARIABLE, "PROPRES") ~ "Enfants propres",
+      str_detect(VARIABLE, "COMMUNS") ~ "Enfants communs",
+      TRUE ~ "Ensemble des enfants"
+    ),
+    RESIDENCE = case_when(
+      str_detect(VARIABLE, "OLI") ~ "... principalement\nailleurs (<50%)",
+      str_detect(VARIABLE, "HORSDOM") ~ "... hors domicile",
+      str_detect(VARIABLE, "OLP") ~ "... principalement\nà domicile (≥50%)",
+      TRUE ~ "... principalement\nà domicile (≥50%)"
+    ) %>%
+      fct_relevel(
+        "... hors domicile", "... principalement\nailleurs (<50%)",
+        "... principalement\nà domicile (≥50%)"
+      )
+  )
+
+#iorder(data_graph$RESIDENCE)
+data_graph$SEXE
+nrow(data_graph)
+
+data_graph2 <- bind_rows(
+  data_graph %>%
+    filter(!is.na(SEXE_COUPLE)) %>%
+    mutate(GROUPE_SEXE = "Ensemble"),
+  data_graph %>%
+    filter(!is.na(SEXE_COUPLE)) %>%
+    rec_SEXE() %>%
+    mutate(GROUPE_SEXE = as.character(SEXE))
+)
+freq(data_graph2$GROUPE_SEXE)
+
+data_prop <- data_graph2 %>%
+  as_survey_design(weights = PONDIND) %>%
+  group_by(GROUPE_SEXE, COUPLE, LIEN, RESIDENCE) %>%
+  summarise(
+    PROP = survey_mean(PRESENCE, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(PROP > 0) %>%
+  mutate(
+    GROUPE_SEXE = factor(
+      GROUPE_SEXE,
+      levels = c("Ensemble", "Femme", "Homme")
+    ),
+    label = paste0(round(PROP * 100, 0), "%")
+  )
+
+
+p <- ggplot(
+  data_prop,
+  aes(
+    x = COUPLE %>% str_wrap(15),
+    y = PROP,
+    fill = RESIDENCE,
+    label = label
+  )
+) +
+  geom_col(
+    position = position_dodge(width = 0.9),
+    width = 0.9,
+    color = "grey20",
+    linewidth = 0.5
+  ) +
+  geom_text(
+    position = position_dodge(width = 0.9),
+    size = 3,
+    hjust = -0.2
+  ) +
+  coord_flip() +
+  facet_wrap(~GROUPE_SEXE, ncol = 1, strip.position = "left") +
+  scale_y_continuous(labels = label_percent()) +
+  scale_fill_grey(start = 0.8, end = 0.5) +
+  labs(
+    x = NULL,
+    y = "Part des individus ayant au moins un\nenfant issu d'une autre union dont au moins\nl'un de ces enfants réside...",
+    fill = NULL
+  ) +
+  theme_tufte() +
+  theme(
+    legend.position = "bottom"
+  )
+
+p
+
+
+pb <- ggplot(
+  data_prop %>%
+    filter(GROUPE_SEXE == "Ensemble"), 
+  aes(
+    x = COUPLE %>% str_wrap(15),
+    y = PROP,
+    fill = RESIDENCE,
+    label = label
+  )
+) +
+  geom_col(
+    position = position_dodge(width = 0.9),
+    width = 0.9,
+    color = "grey20",
+    linewidth = 0.5
+  ) +
+  geom_text(
+    position = position_dodge(width = 0.9),
+    size = 2.5,
+    hjust = -0.2
+  ) +
+  coord_flip() +
+  scale_y_continuous(labels = label_percent()) +
+  scale_fill_grey(start = 0.8, end = 0.5) +
+  labs(
+    x = NULL,
+    y = "Part des individus ayant au moins un\nenfant issu d'une autre union dont au moins\nl'un de ces enfants réside...",
+    fill = NULL
+  ) +
+  theme_tufte() +
+  theme(
+    legend.position = "bottom"
+  )
+
+pb
+
+
+
+
+
+enfHD <- readRDS("~/work/Memoire_M2/Data_output/enfHD.Rds") %>%
+  mutate(HODCO = HODCO %>%fct_recode(
+    "Dans son propre logement" = "1",
+    "En logement collectif (cité universitaire, foyer, internat,...)" = "2",
+    "Chez son père ou sa mère" = "3",
+    "Logé ailleurs" = "4", 
+  )) 
+
+freq(enfHD$HODCO)
+
+enfHD <- enfHD
+
 
 tab <- adultes %>%
   as_survey_design(weights = PONDIND) %>%
@@ -59,6 +272,8 @@ tab <- adultes %>%
 tab
 
 
+
+# Enfants 
 enfants <- indiv %>%
   filter(ENFANT == "1") %>%
   mutate(
@@ -89,6 +304,16 @@ enfants %>%
   add_overall(last = T)
 
 
+enfants %>%
+  #filter(str_detect(TAF, "recomposée")) %>%
+  filter(TAF != "Autre ménage (complexe)") %>%
+  mutate(TAF = TAF %>% droplevels()) %>%
+  as_survey_design(ids = IDENT_MEN, weights = PONDIND) %>%
+  tbl_svysummary(include = c("TAF", "MOCO_DET", "MOCO_DET_SEXE", "SEXE", "AGE", "POSITION_FRATERIE", 
+                             "RANG_ENFANT_SEXE"))%>%
+  add_overall(last = T)
+
+
 
 
 enfants  %>%
@@ -111,8 +336,14 @@ data_plot <- enfants %>%
          MOCO_DET= MOCO_DET %>%
            as.factor() %>% droplevels(), 
          TDM8_SEXE = TDM8_SEXE %>% as.factor() %>%
-           droplevels())
-  
+           droplevels()) %>%
+  mutate(DOLOG_rec = case_when(
+    DOLOG == 50 ~ "Mi-temps",
+    DOLOG == 100 ~ "Permanente",
+    !is.na(DOLOG) ~ "Majorité\ndu temps"
+  ) %>%
+    fct_relevel("Mi-temps", "Majorité\ndu temps", "Permanente")) 
+freq(round(data_plot$DOLOG, -1))
 #iorder(data_plot$TDM8_SEXE)
 
 data_plot$TDM8_SEXE <- data_plot$TDM8_SEXE |>
@@ -130,6 +361,10 @@ data_plot$MOCO_DET <- data_plot$MOCO_DET %>%
   str_remove("de la famille recomposée") %>%
   as.factor()
 
+data_plot$MOCO_DET_SEXE <- data_plot$MOCO_DET_SEXE %>%
+  str_remove("dans une famille recomposée") %>%
+  str_remove("de famille recomposée") %>%
+  as.factor()
 
 
 
@@ -145,6 +380,45 @@ enfants$SEXE_PARENT
 
 
 
+# Plot sur le taux d'occupation du logement des enfants 
+levels(data_plot$TYPOLOG) <- str_wrap(levels(data_plot$TYPOLOG), 20)
+freq(data_plot$TAF)
+ggplot(data_plot %>% 
+         #filter(MOCO_DET_SEXE != "Enfant du couple") %>%
+         mutate(TAF = TAF %>%
+                  str_remove("Famille recomposée ") %>%
+                  str_remove_all("\\(") %>% 
+                  str_remove_all("\\)"))) +
+  aes(x = MOCO_DET_SEXE %>% str_wrap(20), 
+      fill = DOLOG_rec, weight = PONDIND, 
+      by = MOCO_DET_SEXE,
+      label = scales::percent(after_stat(prop), accuracy = 1)) + 
+  geom_bar(position = "fill", color = "grey20") +
+  geom_text(
+    stat = "prop", 
+    position = position_fill(.5), 
+    size = 3
+  ) +
+  # geom_text(
+  #   aes(
+  #     label = after_stat(
+  #       scales::percent(
+  #         count)
+  #     )
+  #   ),
+  #   stat = "count",
+  #   position = position_fill(vjust = 0.5),
+  #   size = 2.5
+  # ) +
+  #facet_wrap(~TAF, ncol =1) +
+  labs(x = NULL, y = "Pourcentage", fill = "Présence\nà domicile") +
+  scale_fill_grey(start = 0.9, end = 0.4) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  coord_flip() + 
+  theme_tufte() +
+  theme(legend.position = "bottom")
+
+nrow(data_plot)
 
 ggplot(
   data_plot) +
@@ -169,23 +443,17 @@ ggplot(
 
 
 library(ggpattern)
+nrow(data_plot)
 
 ggplot(data_plot) +
   aes(
-    x = MOCO_DET,
+    x = MOCO_DET2,
     fill = TDM8_SEXE,
     weight = PONDIND, 
-    by = MOCO_DET, 
+    by = MOCO_DET2, 
     label = scales::percent(after_stat(prop), accuracy = 1)
   ) +
-  geom_bar_pattern(
-    aes(pattern = TDM8_SEXE),
-    position = "fill",
-    colour = "grey10",
-    pattern_colour = "white",
-    pattern_fill = "white", 
-    pattern_density = 0.05
-  ) +
+  geom_bar(position = "fill", color = "grey20")+
   geom_text(
     stat = "prop", 
     position = position_fill(.5)
